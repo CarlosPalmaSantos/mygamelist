@@ -283,10 +283,15 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
           .all(id, game.id) as { id: number }[]
       ).map((r) => r.id),
       collections: db
-        .prepare("SELECT c.id, c.name FROM collections c JOIN collection_games cg ON cg.collection_id = c.id WHERE cg.game_id = ? ORDER BY c.name")
-        .all(game.id) as unknown as GameDetail["collections"],
+        .prepare(
+          `SELECT c.id, c.name FROM collections c WHERE c.id IN (SELECT collection_id FROM collection_games WHERE game_id = :game
+             UNION SELECT collection_id FROM collection_versions WHERE version_id = :game) ORDER BY c.name`,
+        )
+        .all({ game: game.id }) as unknown as GameDetail["collections"],
     } satisfies GameDetail);
   });
+
+  app.get("/api/games/:id/versions", async (c) => c.json(await store.versions(gameParam(c))));
 
   // ---- Games added by users: everyone finds them, only their author changes them ----
 

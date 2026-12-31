@@ -12,6 +12,14 @@ interface IgdbGame {
   platforms?: { name: string }[];
 }
 
+interface Related {
+  id: number;
+  remakes?: number[];
+  remasters?: number[];
+  ports?: number[];
+  expanded_games?: number[];
+}
+
 const FIELDS = "fields name, summary, cover.image_id, first_release_date, genres.name, platforms.name;";
 // Every game type except episodes (6), seasons (7), packs (13) and updates (14).
 const GAME_TYPES = "(0,1,2,3,4,5,8,9,10,11,12)";
@@ -38,11 +46,22 @@ export class IgdbClient {
     return this.#games(`search "${q}"; ${FIELDS} where version_parent = null & game_type = ${GAME_TYPES}; limit 40;`);
   }
 
+  /** What the game was remade, remastered or ported into, and what it was remade or remastered from. */
+  async versionIds(id: number): Promise<number[]> {
+    const rows = await this.#query<Related>(`fields remakes, remasters, ports, expanded_games; where id = (${id}) | remakes = (${id}) | remasters = (${id}); limit 50;`);
+    const ids = rows.flatMap((r) => (r.id === id ? [...(r.remakes ?? []), ...(r.remasters ?? []), ...(r.ports ?? []), ...(r.expanded_games ?? [])] : [r.id]));
+    return [...new Set(ids)].filter((x) => x !== id).slice(0, 20);
+  }
+
   byIds(ids: number[]): Promise<Game[]> {
     return this.#games(`${FIELDS} where id = (${ids.join(",")}); limit ${MAX_BATCH};`);
   }
 
   async #games(query: string): Promise<Game[]> {
+    return (await this.#query<IgdbGame>(query)).map(toGame);
+  }
+
+  async #query<T>(query: string): Promise<T[]> {
     let res = await this.#post(query);
     if (res.status === 401) {
       this.#token = null; // revoked early
@@ -52,7 +71,7 @@ export class IgdbClient {
       res = await this.#post(query);
     }
     if (!res.ok) throw new Error(`IGDB responded ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    return ((await res.json()) as IgdbGame[]).map(toGame);
+    return (await res.json()) as T[];
   }
 
   async #post(body: string): Promise<Response> {

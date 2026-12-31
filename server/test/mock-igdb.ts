@@ -20,6 +20,7 @@ export const GAMES = [
   game(119133, "Elden Ring", "co4jni", "2022-02-25", ["RPG"], ["PC", "PS5"], "Rise, Tarnished."),
   game(113112, "Hades", "co39vc", "2020-09-17", ["RPG", "Indie"], ["PC", "Switch"], "Hack and slash out of the Underworld."),
   game(1029, "Ocarina of Time", "co3nnx", "1998-11-21", ["Adventure"], ["N64"], "Link travels through time to stop Ganondorf."),
+  game(8534, "Ocarina of Time 3D", "co3nny", "2011-06-16", ["Adventure"], ["3DS"], "The adventure, remade for the 3DS."),
 ];
 
 export function startMockIgdb() {
@@ -42,6 +43,8 @@ export function startMockIgdb() {
     state.queries.push(body);
     const text = body.match(/search "([^"]*)"/)?.[1]?.toLowerCase();
     const ids = body.match(/id = \(([\d,]+)\)/)?.[1]?.split(",").map(Number);
+    const related = Number(body.match(/remakes = \((\d+)\)/)?.[1]);
+    if (related) return send(200, related === 1029 ? [{ id: 1029, remakes: [8534] }] : related === 8534 ? [{ id: 1029, remakes: [8534] }, { id: 8534 }] : []);
     send(200, state.games.filter((g) => (text !== undefined ? g.name.toLowerCase().includes(text) : ids?.includes(g.id))));
   });
   return new Promise<{ url: string; state: typeof state; close(): void }>((resolve) =>

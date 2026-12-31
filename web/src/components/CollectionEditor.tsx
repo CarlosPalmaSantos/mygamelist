@@ -25,6 +25,7 @@ import { AddGamesDialog } from "./AddGamesDialog.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { Cover } from "./Cover.tsx";
 import { useToast } from "./Toast.tsx";
+import { VersionsDialog } from "./VersionsDialog.tsx";
 import { useDiscardGuard } from "./useDiscardGuard.tsx";
 
 interface Props {
@@ -49,6 +50,8 @@ interface Form {
   games: Game[];
   secondary: Set<number>;
   orders: Draft[];
+  /** Other versions, by the id of the game whose place they share. */
+  versions: Map<number, Game[]>;
 }
 
 /** What turns the collection as it was opened into what is on the form. */
@@ -74,7 +77,16 @@ function diff(before: CollectionDetail | null, form: Form): CollectionChanges {
     else if (renamed || reordered) orders.push({ id: was.id, ...(renamed && { name: draft.name.trim() }), ...(reordered && { games: draft.games }) });
   }
 
+  const versions = ids.flatMap((game) => {
+    // A game with a place of its own is no longer a version of another.
+    const own = (list: Game[]) => list.map((v) => v.id).filter((id) => !ids.includes(id));
+    const alternatives = own(form.versions.get(game) ?? []);
+    const was = own(before?.items.find((g) => g.id === game)?.versions ?? []);
+    return alternatives.join() === was.join() ? [] : [{ game, alternatives }];
+  });
+
   return {
+    ...(versions.length && { versions }),
     ...(name !== (before?.name ?? "") && { name }),
     ...(description !== (before?.description ?? "") && { description }),
     ...(add.length && { add }),
@@ -93,13 +105,16 @@ const moved = <T,>(list: T[], from: number, to: number) => {
 };
 
 /** A numbered game of the list or of an order, with its arrows and whatever else acts on it. */
-function Row({ game, at, count, onMove, before, after }: { game: Game; at: number; count: number; onMove(to: number): void; before?: ReactNode; after: ReactNode }) {
+function Row({ game, at, count, onMove, under, before, after }: { game: Game; at: number; count: number; onMove(to: number): void; under?: ReactNode; before?: ReactNode; after: ReactNode }) {
   const t = useMessages();
   return (
     <Box component="li" sx={{ display: "flex", alignItems: "center", gap: { xs: 0.5, sm: 1 } }}>
       <Typography color="text.secondary" sx={{ width: 24, textAlign: "right", flexShrink: 0 }}>{at + 1}</Typography>
       <Box sx={{ width: 32, flexShrink: 0 }}><Cover game={game} radius={1} /></Box>
-      <Typography noWrap sx={{ flex: 1, minWidth: 0 }}>{game.name}</Typography>
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Typography noWrap>{game.name}</Typography>
+        {under}
+      </Box>
       {before}
       <IconButton size="small" aria-label={t.moveUp(game.name)} disabled={at === 0} onClick={() => onMove(at - 1)}><ArrowUpwardIcon fontSize="small" /></IconButton>
       <IconButton size="small" aria-label={t.moveDown(game.name)} disabled={at === count - 1} onClick={() => onMove(at + 1)}><ArrowDownwardIcon fontSize="small" /></IconButton>
@@ -122,6 +137,9 @@ export function CollectionEditor({ collection, onClose, onCreated, onDeleted }: 
   const [games, setGames] = useState<Game[]>(before?.items ?? []);
   const [secondary, setSecondary] = useState(() => new Set(before?.items.filter((g) => g.secondary).map((g) => g.id)));
   const [drafts, setDrafts] = useState<Draft[]>(() => before?.orders.map((o) => ({ ...o, key: o.id })) ?? []);
+  const [versions, setVersions] = useState(() => new Map<number, Game[]>(before?.items.map((g) => [g.id, g.versions])));
+  /** The game whose versions are being edited. */
+  const [versionsFor, setVersionsFor] = useState<Game | null>(null);
   /** Key of the order being edited; null for the whole list. */
   const [tab, setTab] = useState<number | null>(null);
   const newKey = useRef(0);
@@ -133,7 +151,8 @@ export function CollectionEditor({ collection, onClose, onCreated, onDeleted }: 
   const ids = new Set(games.map((g) => g.id));
   // Games taken out of the collection are out of its orders, and come back with them if added again.
   const orders = drafts.map((d) => ({ ...d, games: d.games.filter((id) => ids.has(id)) }));
-  const changes = diff(before, { name, description, games, secondary, orders });
+  const changes = diff(before, { name, description, games, secondary, orders, versions });
+  const versionsOf = (id: number) => (versions.get(id) ?? []).filter((v) => !ids.has(v.id));
   const changed = Object.keys(changes).length > 0;
   const complete = orders.every((o) => o.name.trim() && o.games.length) && new Set(orders.map((o) => o.name.trim().toLowerCase())).size === orders.length;
   const order = orders.find((o) => o.key === tab);
@@ -236,6 +255,11 @@ export function CollectionEditor({ collection, onClose, onCreated, onDeleted }: 
                       at={i}
                       count={games.length}
                       onMove={(to) => setGames((list) => moved(list, i, to))}
+                      under={
+                        <Button size="small" onClick={() => setVersionsFor(game)} sx={{ minHeight: 0, p: 0, fontWeight: 500 }}>
+                          {t.versionsButton(versionsOf(game.id).length)}
+                        </Button>
+                      }
                       before={
                         <IconButton size="small" color={extra ? "default" : "warning"} aria-label={extra ? t.secondaryGame(game.name) : t.mainGame(game.name)} onClick={() => toggleSecondary(game.id)}>
                           {extra ? <StarBorderIcon fontSize="small" /> : <StarIcon fontSize="small" />}
@@ -264,6 +288,15 @@ export function CollectionEditor({ collection, onClose, onCreated, onDeleted }: 
         </Button>
       </DialogActions>
       {guard.dialog}
+      {versionsFor && (
+        <VersionsDialog
+          game={versionsFor}
+          versions={versionsOf(versionsFor.id)}
+          taken={new Set([...ids, ...games.filter((g) => g.id !== versionsFor.id).flatMap((g) => versionsOf(g.id).map((v) => v.id))])}
+          onChange={(list) => setVersions((map) => new Map(map).set(versionsFor.id, list))}
+          onClose={() => setVersionsFor(null)}
+        />
+      )}
       {adding && (
         <AddGamesDialog
           from="all"

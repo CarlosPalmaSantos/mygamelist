@@ -287,6 +287,8 @@ pub struct App {
     pub editor: Option<Editor>,
     /// The selected entry of the open collection's proposals, while they are on screen.
     pub proposals: Option<usize>,
+    /// Choosing a version: the game's place in the open collection, and the entry under the cursor.
+    pub picking: Option<(i64, usize)>,
     /// Set when the results are a folder's or a collection's games.
     pub open: Option<Open>,
     /// The order the open collection is shown in; `None` for its whole list.
@@ -328,6 +330,7 @@ impl App {
             collections: None,
             editor: None,
             proposals: None,
+            picking: None,
             open: None,
             order: None,
             confirm: None,
@@ -368,6 +371,7 @@ impl App {
         self.collections = None;
         self.editor = None;
         self.proposals = None;
+        self.picking = None;
         self.open = None;
         self.confirm = None;
         self.focus = Focus::List;
@@ -689,6 +693,8 @@ impl App {
             self.menu_key(key);
         } else if self.collections.is_some() {
             self.collections_key(key);
+        } else if self.picking.is_some() {
+            self.versions_key(key);
         } else if self.proposals.is_some() {
             self.proposals_key(key);
         } else if let Some(prompt) = self.prompt {
@@ -817,6 +823,7 @@ impl App {
                 None => {}
             },
             KeyCode::Char('m') => self.toggle_follow(),
+            KeyCode::Char('v') => self.show_versions(),
             KeyCode::Char('E') => self.edit_open_collection(),
             KeyCode::Char('P') => self.show_proposals(),
             KeyCode::Char('/') => {
@@ -1054,7 +1061,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::api::{Changes, Game, Order, OrderChange, Proposal};
+    use crate::api::{Changes, Game, Order, OrderChange, Proposal, VersionChange, Versions};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn row(id: i64, name: &str, status: Status, tags: &[&str]) -> Row {
@@ -1220,6 +1227,7 @@ mod tests {
             rows: vec![row(2, "Hades", Status::Played, &[]), row(1, "Celeste", Status::Playing, &[])],
             secondary: HashSet::new(),
             orders: vec![Order { id: 5, name: "Historia".into(), games: vec![1] }],
+            versions: HashMap::new(),
             proposals: vec![Proposal {
                 id: 3,
                 author: "eva".into(),
@@ -1326,6 +1334,40 @@ mod tests {
         assert!(orders[0].delete);
         assert_eq!((orders[1].name.as_deref(), &orders[1].games), (Some("Corto"), &vec![2, 1]));
         draws(&mut app);
+    }
+
+    #[test]
+    fn a_game_of_a_collection_can_be_played_in_another_version() {
+        let mut detail = saga(true);
+        let remake = row(9, "Celeste Remake", Status::Played, &[]);
+        detail.versions.insert(1, Versions { others: vec![remake], shown: 9, chosen: false });
+        let mut app = app();
+        press(&mut app, KeyCode::Char('c'));
+        app.message(Msg::Collections(Ok(vec![detail.collection.clone()])));
+        press(&mut app, KeyCode::Enter);
+        app.message(Msg::Collection(8, Ok(detail.clone())));
+        assert_eq!(names(&app), ["Hades", "Celeste Remake"], "the version the server says to show");
+        assert!(detail.finished(1), "any version completes the place");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('v'));
+        assert_eq!(app.picking, Some((1, 1)));
+        draws(&mut app);
+        press(&mut app, KeyCode::Esc);
+
+        // In the editor: take the version out, then add what IGDB suggests.
+        press(&mut app, KeyCode::Char('E'));
+        [KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Down, KeyCode::Char('v')].into_iter().for_each(|k| press(&mut app, k));
+        app.message(Msg::EditorFound(String::new(), Ok((vec![row(10, "Celeste 2026", Status::Played, &[])], true))));
+        draws(&mut app);
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Char('x'));
+        assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { versions: vec![VersionChange { game: 1, alternatives: vec![] }], ..Default::default() });
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { versions: vec![VersionChange { game: 1, alternatives: vec![10] }], ..Default::default() });
+        draws(&mut app);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.editor.as_ref().unwrap().place.is_none(), "Esc goes back to the collection first");
     }
 
     #[test]

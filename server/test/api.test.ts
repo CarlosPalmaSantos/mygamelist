@@ -464,3 +464,38 @@ test("collections have main and secondary games, and several orders", async () =
   await ana("PATCH", url, { remove: [METROID] });
   assert.deepEqual((await ana("GET", url)).json.orders, []);
 });
+
+test("a game of a collection can have other versions, and any of them completes it", async () => {
+  const { register, store } = setup();
+  const ana = await register("ana");
+  const bob = await register("bob");
+  const [OOT, OOT3D] = [1029, 8534];
+  assert.deepEqual((await ana("GET", `/api/games/${OOT}/versions`)).json.map((g: Game) => g.id), [OOT3D]);
+  assert.deepEqual((await ana("GET", `/api/games/${OOT3D}/versions`)).json.map((g: Game) => g.id), [OOT]);
+
+  const { id } = (await ana("POST", "/api/collections", { name: "Zelda", add: [OOT], versions: [{ game: OOT, alternatives: [OOT3D] }] })).json;
+  const url = `/api/collections/${id}`;
+  const slot = async (as = bob) => (await as("GET", url)).json.items[0];
+  assert.deepEqual([(await slot()).shown, (await slot()).chosen], [OOT, false]);
+
+  await bob("PUT", `/api/library/${OOT3D}`, { status: "played" });
+  assert.equal((await slot()).shown, OOT3D);
+  assert.equal((await bob("GET", url)).json.done, 1);
+  assert.equal((await ana("GET", url)).json.done, 0);
+  assert.equal((await bob("PUT", `${url}/versions/${OOT}`, { version: OOT })).status, 204);
+  assert.deepEqual([(await slot()).shown, (await slot()).chosen, (await slot(ana)).chosen], [OOT, true, false]);
+  assert.equal((await bob("PUT", `${url}/versions/${OOT}`, { version: HADES })).status, 400);
+  await bob("PUT", `${url}/versions/${OOT}`, { version: null });
+  assert.equal((await slot()).shown, OOT3D);
+  assert.deepEqual((await bob("GET", `/api/games/${OOT3D}`)).json.collections, [{ id, name: "Zelda" }]);
+
+  // Once per collection, versions included.
+  assert.equal((await ana("PATCH", url, { add: [HADES], versions: [{ game: HADES, alternatives: [OOT3D] }] })).status, 400);
+  assert.equal((await ana("PATCH", url, { versions: [{ game: OOT, alternatives: [OOT] }] })).status, 400);
+  await store.sync(Date.now() + 60 * 86_400_000);
+  assert.equal((await slot()).versions.length, 1);
+
+  // Given a place of its own, it stops being a version.
+  await ana("PATCH", url, { add: [OOT3D] });
+  assert.deepEqual((await bob("GET", url)).json.items.map((g: { versions: unknown[] }) => g.versions.length), [0, 0]);
+});

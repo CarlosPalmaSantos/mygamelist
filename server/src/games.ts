@@ -87,12 +87,13 @@ export class GameStore {
          AND id NOT IN (SELECT game_id FROM library)
          AND id NOT IN (SELECT game_id FROM folder_games)
          AND id NOT IN (SELECT game_id FROM collection_games)
+         AND id NOT IN (SELECT version_id FROM collection_versions)
          AND id NOT IN (SELECT game_id FROM tags WHERE game_id IS NOT NULL)`,
       )
       .run(now - FORGET_AFTER);
     if (!this.#igdb.configured) return 0;
     const stale = this.#db
-      .prepare("SELECT id FROM games WHERE synced_at < ? AND id > 0 AND id IN (SELECT game_id FROM library UNION SELECT game_id FROM folder_games UNION SELECT game_id FROM collection_games)")
+      .prepare("SELECT id FROM games WHERE synced_at < ? AND id > 0 AND id IN (SELECT game_id FROM library UNION SELECT game_id FROM folder_games UNION SELECT game_id FROM collection_games UNION SELECT version_id FROM collection_versions)")
       .all(now - REFRESH_AFTER) as { id: number }[];
     let updated = 0;
     for (let i = 0; i < stale.length; i += MAX_BATCH) {
@@ -101,6 +102,21 @@ export class GameStore {
       updated += games.length;
     }
     return updated;
+  }
+
+  /** Remakes, remasters and ports IGDB relates to a game, to offer them as other versions. */
+  async versions(id: number): Promise<Game[]> {
+    if (id < 0 || !this.#igdb.configured) return [];
+    try {
+      const ids = await this.#igdb.versionIds(id);
+      if (!ids.length) return [];
+      const games = await this.#igdb.byIds(ids);
+      this.#save(games);
+      return games.sort((a, b) => (a.releaseDate ?? "9999").localeCompare(b.releaseDate ?? "9999"));
+    } catch (e) {
+      console.error("IGDB versions lookup failed:", (e as Error).message);
+      return [];
+    }
   }
 
   // ---- Games added by users ----
@@ -151,12 +167,13 @@ export class GameStore {
           `SELECT 1 FROM library WHERE game_id = ? AND user_id <> ?
            UNION ALL SELECT 1 FROM tags WHERE game_id = ? AND user_id <> ?
            UNION ALL SELECT 1 FROM folder_games fg JOIN folders f ON f.id = fg.folder_id WHERE fg.game_id = ? AND f.user_id <> ?
-           UNION ALL SELECT 1 FROM collection_games cg JOIN collections c ON c.id = cg.collection_id WHERE cg.game_id = ? AND c.user_id <> ?`,
+           UNION ALL SELECT 1 FROM collection_games cg JOIN collections c ON c.id = cg.collection_id WHERE cg.game_id = ? AND c.user_id <> ?
+           UNION ALL SELECT 1 FROM collection_versions cv JOIN collections c ON c.id = cv.collection_id WHERE cv.version_id = ? AND c.user_id <> ?`,
         )
-        .get(game.id, userId, game.id, userId, game.id, userId, game.id, userId);
+        .get(game.id, userId, game.id, userId, game.id, userId, game.id, userId, game.id, userId);
       if (others) return false;
       this.#dropCover(game);
-      for (const sql of ["DELETE FROM folder_games WHERE game_id = ?", "DELETE FROM order_games WHERE game_id = ?", "DELETE FROM collection_games WHERE game_id = ?", "DELETE FROM library WHERE game_id = ?", "DELETE FROM tags WHERE game_id = ?", "DELETE FROM games WHERE id = ?"]) {
+      for (const sql of ["DELETE FROM folder_games WHERE game_id = ?", "DELETE FROM order_games WHERE game_id = ?", "DELETE FROM collection_games WHERE game_id = ?", "DELETE FROM collection_versions WHERE ? IN (game_id, version_id)", "DELETE FROM library WHERE game_id = ?", "DELETE FROM tags WHERE game_id = ?", "DELETE FROM games WHERE id = ?"]) {
         this.#db.prepare(sql).run(game.id);
       }
       return true;

@@ -133,6 +133,8 @@ export const api = {
 
   collections: () => request<Collection[]>("GET", "/collections"),
   collection: (id: number) => request<CollectionDetail>("GET", `/collections/${id}`),
+  versions: (gameId: number) => request<Game[]>("GET", `/games/${gameId}/versions`),
+  pickVersion: (id: number, game: number, version: number | null) => request<void>("PUT", `/collections/${id}/versions/${game}`, { version }),
   saveCollection: (id: number | null, changes: CollectionChanges) =>
     id === null ? request<Collection>("POST", "/collections", changes) : request<Collection>("PATCH", `/collections/${id}`, changes),
   deleteCollection: (id: number) => request<void>("DELETE", `/collections/${id}`),

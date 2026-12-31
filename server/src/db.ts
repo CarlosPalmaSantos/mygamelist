@@ -163,6 +163,26 @@ const MIGRATIONS = [
     PRIMARY KEY (order_id, game_id)
   ) STRICT, WITHOUT ROWID;
   `,
+  `
+  -- Other ways to play a game of a collection (remakes, remasters), sharing its place. game_id is the collection's.
+  CREATE TABLE collection_versions (
+    collection_id INTEGER NOT NULL REFERENCES collections ON DELETE CASCADE,
+    game_id INTEGER NOT NULL,
+    version_id INTEGER NOT NULL REFERENCES games,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (collection_id, version_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX collection_versions_version ON collection_versions(version_id);
+
+  -- The version each user picked to see.
+  CREATE TABLE version_choices (
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    collection_id INTEGER NOT NULL REFERENCES collections ON DELETE CASCADE,
+    game_id INTEGER NOT NULL,
+    version_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, collection_id, game_id)
+  ) STRICT, WITHOUT ROWID;
+  `,
 ];
 
 /** `version` stops at an older schema, to test upgrading from it. */

@@ -19,6 +19,7 @@ import { GameTile } from "../components/GameTile.tsx";
 import { GAME_GRID } from "../components/grid.ts";
 import { Empty, Loaded, Page } from "../components/Page.tsx";
 import { Progress } from "../components/Progress.tsx";
+import { VersionPicker } from "../components/VersionPicker.tsx";
 import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
 
@@ -85,8 +86,11 @@ function Detail({ collection }: { collection: CollectionDetail }) {
 
       {items.length ? (
         <Box sx={{ ...GAME_GRID, mt: 3 }}>
-          {items.map((game, i) => (
-            <GameTile key={game.id} game={game} position={i + 1} action={game.secondary && <Chip size="small" color="secondary" label={t.secondary} />} />
+          {items.map((item, i) => (
+            <Box key={item.id} sx={{ minWidth: 0 }}>
+              <GameTile game={item.versions.find((v) => v.id === item.shown) ?? item} position={i + 1} action={item.secondary && <Chip size="small" color="secondary" label={t.secondary} />} />
+              {item.versions.length > 0 && <VersionPicker collectionId={collection.id} item={item} />}
+            </Box>
           ))}
         </Box>
       ) : (
@@ -103,7 +107,7 @@ function ProposalCard({ collection, proposal: p }: { collection: CollectionDetai
   const decide = useAction(api.decide);
   const withdraw = useAction(api.withdraw);
   const names = (ids: number[]) => ids.map((id) => p.games.find((g) => g.id === id)?.name ?? "?").join(", ");
-  const { name, description, add, remove, order, secondary, main, orders = [] } = p.changes;
+  const { name, description, add, remove, order, secondary, main, orders = [], versions = [] } = p.changes;
   const orderLines = orders.flatMap((o) => {
     if (o.id === undefined) return t.changeNewOrder(o.name!, names(o.games!));
     const current = collection.orders.find((x) => x.id === o.id)?.name ?? t.deletedOrder;
@@ -119,6 +123,7 @@ function ProposalCard({ collection, proposal: p }: { collection: CollectionDetai
     secondary && t.changeSecondary(names(secondary)),
     main && t.changeMain(names(main)),
     ...orderLines,
+    ...versions.map((v) => t.changeVersions(names([v.game]), v.alternatives.length ? names(v.alternatives) : "")),
   ].filter(Boolean) as string[];
   return (
     <Paper sx={{ p: 2, borderRadius: 4 }}>

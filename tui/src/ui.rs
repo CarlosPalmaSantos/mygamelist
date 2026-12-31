@@ -87,6 +87,9 @@ fn draw_screen(frame: &mut Frame, app: &mut App) {
     if let (Some(at), Some(Open::Collection(detail))) = (app.proposals, &app.open) {
         draw_proposals(frame, detail, at, app.notice.as_ref());
     }
+    if let (Some((place, at)), Some(Open::Collection(detail))) = (app.picking, &app.open) {
+        draw_versions(frame, detail, place, at);
+    }
     if let Some(editor) = &app.editor {
         draw_editor(frame, editor, app.notice.as_ref());
     }
@@ -111,7 +114,7 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
             // Whatever the order on screen, progress speaks of the whole collection.
             Open::Collection(d) => {
                 let count = |secondary: bool, finished: bool| {
-                    d.rows.iter().filter(|r| d.secondary.contains(&r.game.id) == secondary && (!finished || matches!(r.status, Some(Status::Played | Status::Platinum)))).count()
+                    d.rows.iter().filter(|r| d.secondary.contains(&r.game.id) == secondary && (!finished || d.finished(r.game.id))).count()
                 };
                 (count(false, true), count(false, false), Some((count(true, true), count(true, false))).filter(|e| e.1 > 0))
             }
@@ -235,7 +238,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     // A collection numbers its games, and a filter must not renumber them.
     let position = |id: i64| match &app.open {
         Some(Open::Collection(d)) => {
-            let mark = if d.secondary.contains(&id) { "◇ " } else { "" };
+            let mark = if d.secondary.contains(&d.place_of(id)) { "◇ " } else { "" };
             app.results.iter().flatten().position(|r| r.game.id == id).map_or(String::new(), |i| format!("{}. {mark}", i + 1))
         }
         _ => String::new(),
@@ -245,7 +248,12 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
             let status = r.status.map_or(Span::raw(""), |s| Span::styled(format!("{} {}", s.icon(), s.label()), status_color(s)));
             let extra = if r.playthroughs > 1 { format!("×{}", r.playthroughs) } else { String::new() };
             let year = r.game.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
-            TableRow::new([Cell::new(position(r.game.id) + &r.game.name), Cell::new(extra.dark_gray()), Cell::new(year.to_owned().dark_gray()), Cell::new(status)])
+            // How many ways there are to play it here.
+            let versions = match &app.open {
+                Some(Open::Collection(d)) => d.versions.get(&d.place_of(r.game.id)).map_or(String::new(), |v| format!(" ⇄{}", v.others.len() + 1)),
+                _ => String::new(),
+            };
+            TableRow::new([Cell::new(position(r.game.id) + &r.game.name + &versions), Cell::new(extra.dark_gray()), Cell::new(year.to_owned().dark_gray()), Cell::new(status)])
         }),
         [Constraint::Fill(1), Constraint::Length(3), Constraint::Length(4), Constraint::Length(12)],
     )
@@ -373,7 +381,7 @@ fn draw_bottom(frame: &mut Frame, app: &App, area: Rect) {
                 Some(Open::Collection(d)) if d.collection.can_edit => tr("editar", "edit"),
                 _ => tr("proponer", "propose"),
             };
-            keys(&[help, ("o", tr("orden", "order")), ("m", tr("seguir", "follow")), ("E", edit), ("P", tr("propuestas", "proposals")), ("1-6", tr("estado", "status")), ("Esc", tr("volver", "back"))])
+            keys(&[help, ("o", tr("orden", "order")), ("v", tr("versión", "version")), ("m", tr("seguir", "follow")), ("E", edit), ("P", tr("propuestas", "proposals")), ("1-6", tr("estado", "status")), ("Esc", tr("volver", "back"))])
         }
         (None, Focus::List) => keys(&[
             help,
@@ -626,6 +634,7 @@ fn draw_help(frame: &mut Frame) {
     key("b  s", tr("buscar un juego", "search for a game"));
     key("c", tr("colecciones", "collections"));
     key("m  E  P", tr("en una colección: seguir, editar, propuestas", "in a collection: follow, edit, proposals"));
+    key("o  v", tr("en una colección: orden, versión", "in a collection: order, version"));
     key("F", tr("mis carpetas", "my folders"));
     key("f", tr("meter el juego en carpetas", "put the game in folders"));
     key("o", tr("cambiar el orden de la lista", "change the order of the list"));
@@ -690,6 +699,28 @@ fn draw_collections(frame: &mut Frame, menu: &CollectionMenu) {
     frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), foot);
 }
 
+fn draw_versions(frame: &mut Frame, detail: &CollectionDetail, place: i64, at: usize) {
+    let all = detail.all_versions(place);
+    let area = popup(frame, 72, (all.len() as u16).clamp(2, 12) + 5);
+    let chosen = detail.versions.get(&place).is_some_and(|v| v.chosen);
+    let title = if chosen { tr(" Versiones · elegida por ti ", " Versions · picked by you ") } else { tr(" Versiones · según tu lista ", " Versions · by your list ") };
+    let block = panel(title, true);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [body, foot] = Layout::vertical([Constraint::Fill(1), Constraint::Length(2)]).areas(inner);
+    let shown = detail.versions.get(&place).map(|v| v.shown);
+    let items = all.iter().map(|r| {
+        let mark = if Some(r.game.id) == shown { "● " } else { "  " };
+        let year = r.game.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
+        let status = r.status.map_or(String::new(), |s| format!("  {} {}", s.icon(), s.label()));
+        ListItem::new(Line::from(vec![mark.fg(ACCENT), r.game.name.clone().into(), format!("  {year}{status}").dark_gray()]))
+    });
+    let list = List::new(items).highlight_symbol("▌ ").highlight_style(Style::new().add_modifier(Modifier::BOLD));
+    frame.render_stateful_widget(list, body, &mut ListState::default().with_selected(Some(at)));
+    let line = keys(&[("Enter", tr("elegir", "pick")), ("a", tr("según mi lista", "by my list")), ("Esc", tr("cerrar", "close"))]);
+    frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), foot);
+}
+
 /// What a proposal would do, one line per change.
 fn proposal_lines(p: &Proposal, orders: &[Order]) -> Vec<String> {
     let names = |ids: &[i64]| ids.iter().map(|id| p.games.iter().find(|g| g.id == *id).map_or("?", |g| &g.name)).collect::<Vec<_>>().join(", ");
@@ -723,6 +754,15 @@ fn proposal_lines(p: &Proposal, orders: &[Order]) -> Vec<String> {
             let games = names(&o.games);
             lines.push(trf!("Cambiar el orden «{old}»: {games}", "Change the order “{old}”: {games}"));
         }
+    }
+    for v in &c.versions {
+        let game = names(&[v.game]);
+        lines.push(if v.alternatives.is_empty() {
+            trf!("Quitar las versiones de {game}", "Remove the versions of {game}")
+        } else {
+            let versions = names(&v.alternatives);
+            trf!("Versiones de {game}: {versions}", "Versions of {game}: {versions}")
+        });
     }
     lines
 }
@@ -774,7 +814,46 @@ fn draw_proposals(frame: &mut Frame, detail: &CollectionDetail, at: usize, notic
     frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), foot);
 }
 
+fn draw_editor_versions(frame: &mut Frame, editor: &Editor, place: i64, notice: Option<&(String, bool)>) {
+    let area = popup(frame, 76, 24);
+    let name = editor.games.iter().find(|g| g.id == place).map_or("", |g| &g.name);
+    let block = panel(trf!(" Versiones de {name} ", " Versions of {name} "), true);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [list, _, search, found, foot] =
+        Layout::vertical([Constraint::Fill(2), Constraint::Length(1), Constraint::Length(1), Constraint::Fill(3), Constraint::Length(2)]).areas(inner);
+    let highlight = Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED);
+    let selected = |on: bool, at: usize| ListState::default().with_selected(on.then_some(at));
+    let year = |g: &crate::api::Game| g.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("").to_owned();
+    let versions = editor.versions_of(place);
+    if versions.is_empty() {
+        let text = tr("Sin otras versiones. Añade remakes o remasters desde abajo.", "No other versions. Add remakes or remasters below.");
+        frame.render_widget(Paragraph::new(text).dark_gray().wrap(Wrap { trim: true }), list);
+    } else {
+        let items = versions.iter().map(|g| ListItem::new(format!("{} {}", g.name, year(g))));
+        frame.render_stateful_widget(List::new(items).highlight_style(highlight), list, &mut selected(editor.focus == EditorFocus::Games, editor.version_at));
+    }
+    frame.render_widget(field_line(tr("Buscar", "Search"), &editor.search, editor.focus == EditorFocus::Search, false), search);
+    if editor.searching {
+        frame.render_widget(tr("  Buscando…", "  Searching…").dark_gray(), found);
+    } else {
+        let items = editor.found.iter().map(|g| {
+            let mark = if versions.iter().any(|x| x.id == g.id) { "[✓]" } else { "[ ]" };
+            ListItem::new(format!("  {mark} {} {}", g.name, year(g)))
+        });
+        frame.render_stateful_widget(List::new(items).highlight_style(highlight), found, &mut selected(editor.focus == EditorFocus::Found, editor.found_at));
+    }
+    let line = match notice {
+        Some((text, true)) => Line::from(text.clone()).red(),
+        _ => keys(&[("Tab", tr("campo", "field")), ("Enter", tr("buscar o marcar", "search or mark")), ("x", tr("quitar", "remove")), ("Esc", tr("volver", "back"))]),
+    };
+    frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), foot);
+}
+
 fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool)>) {
+    if let Some(place) = editor.place {
+        return draw_editor_versions(frame, editor, place, notice);
+    }
     let area = popup(frame, 76, 28);
     let title = if editor.proposing() {
         tr(" Proponer cambios ", " Propose changes ")
@@ -829,8 +908,12 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
     let highlight = Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED);
     let items = editor.listed().into_iter().map(|(g, number)| {
         let mark = if editor.secondary.contains(&g.id) { "◇ " } else { "" };
+        let versions = match editor.versions_of(g.id).len() {
+            0 => String::new(),
+            n => format!(" ⇄{}", n + 1),
+        };
         match number {
-            Some(n) => ListItem::new(format!("{n:>3}. {mark}{}", g.name)),
+            Some(n) => ListItem::new(format!("{n:>3}. {mark}{}{versions}", g.name)),
             None => ListItem::new(format!("  +  {mark}{}", g.name)).dark_gray(),
         }
     });
@@ -863,7 +946,7 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
                         list.push(("x", tr("borrar orden", "delete order")));
                     }
                 }
-                EditorFocus::Games if all => list.extend([("K J", tr("subir, bajar", "move up, down")), ("s", tr("secundario", "secondary")), ("x", tr("quitar", "remove"))]),
+                EditorFocus::Games if all => list.extend([("K J", tr("subir, bajar", "move up, down")), ("s", tr("secundario", "secondary")), ("v", tr("versiones", "versions")), ("x", tr("quitar", "remove"))]),
                 EditorFocus::Games => list.extend([("K J", tr("subir, bajar", "move up, down")), (tr("Espacio", "Space"), tr("meter o sacar", "put in or take out"))]),
                 EditorFocus::Search => list.push(("Enter", tr("buscar", "search"))),
                 EditorFocus::Found => list.push(("Enter", tr("añadir o quitar", "add or remove"))),

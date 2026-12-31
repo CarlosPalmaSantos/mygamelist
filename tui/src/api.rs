@@ -1,6 +1,6 @@
 //! Client for the mygamelist server. Every call blocks, so run them off the UI thread.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::{fs, io, path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -146,6 +146,23 @@ pub struct Changes {
     pub main: Vec<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub orders: Vec<OrderChange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<VersionChange>,
+}
+
+/// The other versions of a game of the collection, replacing those it had.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct VersionChange {
+    pub game: i64,
+    pub alternatives: Vec<i64>,
+}
+
+/// The other ways to play a game of a collection, and which one the user sees.
+#[derive(Clone, Debug, Default)]
+pub struct Versions {
+    pub others: Vec<Row>,
+    pub shown: i64,
+    pub chosen: bool,
 }
 
 /// Without an id it is a new order.
@@ -189,16 +206,38 @@ pub struct CollectionDetail {
     pub rows: Vec<Row>,
     pub secondary: HashSet<i64>,
     pub orders: Vec<Order>,
+    /// By the id of the game in `rows`, for those that have other versions.
+    pub versions: HashMap<i64, Versions>,
     pub proposals: Vec<Proposal>,
 }
 
 impl CollectionDetail {
-    /// The games of an order, or all of them without one.
+    /// The games of an order, or all of them without one, each as the version the user sees.
     pub fn ordered(&self, order: Option<i64>) -> Vec<Row> {
         match self.orders.iter().find(|o| Some(o.id) == order) {
-            Some(o) => o.games.iter().filter_map(|id| self.rows.iter().find(|r| r.game.id == *id)).cloned().collect(),
-            None => self.rows.clone(),
+            Some(o) => o.games.iter().filter_map(|id| self.rows.iter().find(|r| r.game.id == *id)).map(|r| self.shown(r)).collect(),
+            None => self.rows.iter().map(|r| self.shown(r)).collect(),
         }
+    }
+
+    fn shown(&self, row: &Row) -> Row {
+        let version = self.versions.get(&row.game.id).and_then(|v| v.others.iter().find(|o| o.game.id == v.shown));
+        version.unwrap_or(row).clone()
+    }
+
+    /// The id the collection lists, for any version of a game.
+    pub fn place_of(&self, id: i64) -> i64 {
+        self.versions.iter().find(|(_, v)| v.others.iter().any(|o| o.game.id == id)).map_or(id, |(place, _)| *place)
+    }
+
+    /// Every version of a game, the listed one first.
+    pub fn all_versions(&self, place: i64) -> Vec<&Row> {
+        let own = self.rows.iter().find(|r| r.game.id == place);
+        own.into_iter().chain(self.versions.get(&place).into_iter().flat_map(|v| &v.others)).collect()
+    }
+
+    pub fn finished(&self, place: i64) -> bool {
+        self.all_versions(place).iter().any(|r| matches!(r.status, Some(Status::Played | Status::Platinum)))
     }
 }
 
@@ -425,11 +464,31 @@ impl Api {
             #[serde(flatten)]
             hit: Hit,
             secondary: bool,
+            versions: Vec<Hit>,
+            shown: i64,
+            chosen: bool,
         }
         let detail: Detail = self.request("GET", &format!("/collections/{id}"), None)?;
         let secondary = detail.items.iter().filter(|i| i.secondary).map(|i| i.hit.game.id).collect();
-        let rows = detail.items.into_iter().map(|i| Row::from(i.hit)).collect();
-        Ok(CollectionDetail { collection: detail.collection, rows, secondary, orders: detail.orders, proposals: detail.proposals })
+        let mut versions = HashMap::new();
+        let mut rows = vec![];
+        for item in detail.items {
+            if !item.versions.is_empty() {
+                let others = item.versions.into_iter().map(Row::from).collect();
+                versions.insert(item.hit.game.id, Versions { others, shown: item.shown, chosen: item.chosen });
+            }
+            rows.push(Row::from(item.hit));
+        }
+        Ok(CollectionDetail { collection: detail.collection, rows, secondary, orders: detail.orders, versions, proposals: detail.proposals })
+    }
+
+    pub fn versions(&self, game: i64) -> Result<Vec<Game>> {
+        self.request("GET", &format!("/games/{game}/versions"), None)
+    }
+
+    /// `None` goes back to choosing by the user's list.
+    pub fn pick_version(&self, collection: i64, place: i64, version: Option<i64>) -> Result<()> {
+        self.request("PUT", &format!("/collections/{collection}/versions/{place}"), Some(json!({ "version": version })))
     }
 
     pub fn create_collection(&self, changes: &Changes) -> Result<()> {

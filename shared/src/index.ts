@@ -159,6 +159,8 @@ export interface CollectionChanges {
   secondary?: number[];
   main?: number[];
   orders?: OrderChange[];
+  /** The other versions of a game of the collection, replacing those it had. */
+  versions?: { game: number; alternatives: number[] }[];
 }
 
 /** Without an id it is a new order, which needs a name and games. */
@@ -177,8 +179,15 @@ export interface CollectionOrder {
   games: number[];
 }
 
+/** A place in a collection. The game itself is the one the collection lists. */
 export interface CollectionItem extends GameWithStatus {
   secondary: boolean;
+  /** Other ways to play it: remakes, remasters… */
+  versions: GameWithStatus[];
+  /** The id of the version to show the viewer: the one they picked, or else one in their list. */
+  shown: number;
+  /** True when they picked it. */
+  chosen: boolean;
 }
 
 export interface Proposal {

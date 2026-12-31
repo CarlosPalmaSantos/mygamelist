@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { Collection, CollectionChanges, CollectionDetail, CollectionOrder, Game, OrderChange, Proposal, Status } from "@mygamelist/shared";
+import type { Collection, CollectionChanges, CollectionDetail, CollectionItem, CollectionOrder, Game, OrderChange, Proposal, Status } from "@mygamelist/shared";
 import type { Context, Hono } from "hono";
 import type { Env } from "./app.ts";
 import { transaction } from "./db.ts";
@@ -8,6 +8,10 @@ import { ApiError, bad, body, type Fields, gameParam, idParam, notFound, oneLine
 
 const MAX_GAMES = 500;
 const MAX_ORDERS = 10;
+const MAX_VERSIONS = 10;
+/** True when the viewer finished the game of this place, or any other version of it. */
+const DONE = `EXISTS (SELECT 1 FROM library l WHERE l.user_id = :viewer AND l.status IN ('played', 'platinum') AND (l.game_id = cg.game_id
+  OR l.game_id IN (SELECT version_id FROM collection_versions v WHERE v.collection_id = cg.collection_id AND v.game_id = cg.game_id)))`;
 /** Per user and collection, so one person cannot bury its owner in proposals. */
 const MAX_PENDING = 10;
 
@@ -26,14 +30,13 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
         `SELECT c.id, c.user_id, c.name, c.description, u.username AS owner,
            EXISTS (SELECT 1 FROM collection_follows f WHERE f.collection_id = c.id AND f.user_id = :viewer) AS following,
            count(CASE WHEN cg.secondary = 0 THEN 1 END) AS games,
-           count(CASE WHEN cg.secondary = 0 AND l.status IN ('played', 'platinum') THEN 1 END) AS done,
+           count(CASE WHEN cg.secondary = 0 AND ${DONE} THEN 1 END) AS done,
            count(CASE WHEN cg.secondary = 1 THEN 1 END) AS extras,
-           count(CASE WHEN cg.secondary = 1 AND l.status IN ('played', 'platinum') THEN 1 END) AS extrasDone,
+           count(CASE WHEN cg.secondary = 1 AND ${DONE} THEN 1 END) AS extrasDone,
            (SELECT count(*) FROM proposals p WHERE p.collection_id = c.id AND p.status = 'pending'
               AND (c.user_id = :viewer OR :admin)) AS pending
          FROM collections c JOIN users u ON u.id = c.user_id
          LEFT JOIN collection_games cg ON cg.collection_id = c.id
-         LEFT JOIN library l ON l.user_id = :viewer AND l.game_id = cg.game_id
          WHERE :id IS NULL OR c.id = :id
          GROUP BY c.id ORDER BY following DESC, c.name, u.username`,
       )
@@ -77,6 +80,14 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
       ...o,
       games: (games.all(o.id) as { game_id: number }[]).map((r) => r.game_id),
     }));
+  };
+
+  /** The other versions of each game of the collection that has some. */
+  const versions = (collectionId: number) => {
+    const rows = db.prepare("SELECT game_id, version_id FROM collection_versions WHERE collection_id = ? ORDER BY position").all(collectionId) as { game_id: number; version_id: number }[];
+    const byGame = new Map<number, number[]>();
+    for (const r of rows) byGame.set(r.game_id, [...(byGame.get(r.game_id) ?? []), r.version_id]);
+    return byGame;
   };
 
   const nameField = (value: unknown) => {
@@ -129,6 +140,32 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
     return changes;
   };
 
+  /** `after` holds the games the collection will have. */
+  const versionsFields = async (input: unknown, current: Map<number, number[]>, after: number[]) => {
+    const list = input ?? [];
+    if (!Array.isArray(list) || list.length > MAX_GAMES || !list.every((v) => v && typeof v === "object")) {
+      throw bad("Versiones no válidas", "Invalid versions");
+    }
+    const result = new Map([...current].filter(([game]) => after.includes(game)));
+    const changes: NonNullable<CollectionChanges["versions"]> = [];
+    for (const entry of list as Fields[]) {
+      const game = entry.game as number;
+      if (!after.includes(game)) throw bad("Ese juego no está en la colección", "That game is not in the collection");
+      const alternatives = idsField(entry.alternatives);
+      if (alternatives.length > MAX_VERSIONS) throw bad(`Un juego admite hasta ${MAX_VERSIONS} versiones`, `A game can have up to ${MAX_VERSIONS} other versions`);
+      for (const id of alternatives) await requireGame(id);
+      if (alternatives.join() === (current.get(game) ?? []).join()) continue;
+      result.set(game, alternatives);
+      changes.push({ game, alternatives });
+    }
+    const all = changes.flatMap((c) => c.alternatives);
+    const others = [...result].filter(([game]) => !changes.some((c) => c.game === game)).flatMap(([, ids]) => ids);
+    if (all.some((id) => after.includes(id)) || new Set([...all, ...others]).size < all.length + others.length) {
+      throw bad("Cada juego solo puede estar una vez en la colección, contando las versiones", "A game can only be in the collection once, versions included");
+    }
+    return changes;
+  };
+
   /** Checks a CollectionChanges and drops whatever would change nothing. */
   const changesFields = async (input: Fields, collection?: Collection): Promise<CollectionChanges> => {
     const changes: CollectionChanges = {};
@@ -157,6 +194,8 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
     if (main.length) changes.main = main;
     const orderChanges = ordersFields(input.orders, collection ? orders(collection.id) : [], after);
     if (orderChanges.length) changes.orders = orderChanges;
+    const versionChanges = await versionsFields(input.versions, collection ? versions(collection.id) : new Map(), after);
+    if (versionChanges.length) changes.versions = versionChanges;
     return changes;
   };
 
@@ -181,6 +220,23 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
     const insert = db.prepare("INSERT INTO collection_games (collection_id, game_id, position, secondary) VALUES (?, ?, ?, ?)");
     ids.forEach((id, i) => insert.run(collectionId, id, i + 1, Number(extras.has(id))));
     applyOrders(collectionId, changes.orders ?? [], ids);
+    applyVersions(collectionId, changes.versions ?? [], ids);
+  };
+
+  const applyVersions = (collectionId: number, changes: NonNullable<CollectionChanges["versions"]>, ids: number[]) => {
+    const insert = db.prepare("INSERT OR IGNORE INTO collection_versions (collection_id, game_id, version_id, position) VALUES (?, ?, ?, ?)");
+    const clear = db.prepare("DELETE FROM collection_versions WHERE collection_id = ? AND game_id = ?");
+    const exists = db.prepare("SELECT 1 FROM games WHERE id = ?");
+    for (const { game } of changes) clear.run(collectionId, game);
+    for (const { game, alternatives } of changes) {
+      // A proposal may name games that have left since, or that now have a place of their own.
+      if (ids.includes(game)) alternatives.filter((id) => !ids.includes(id) && exists.get(id)).forEach((id, i) => insert.run(collectionId, game, id, i + 1));
+    }
+    // Versions go with their game, and a game with a place of its own is no longer a version of another.
+    db.prepare(
+      `DELETE FROM collection_versions WHERE collection_id = :id AND (game_id NOT IN (SELECT game_id FROM collection_games WHERE collection_id = :id)
+       OR version_id IN (SELECT game_id FROM collection_games WHERE collection_id = :id))`,
+    ).run({ id: collectionId });
   };
 
   const applyOrders = (collectionId: number, changes: OrderChange[], ids: number[]) => {
@@ -225,7 +281,8 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
     return rows.map((r) => {
       const changes = JSON.parse(r.changes) as CollectionChanges;
       const { add = [], remove = [], order = [], secondary = [], main = [] } = changes;
-      const ids = new Set([...add, ...remove, ...order, ...secondary, ...main, ...(changes.orders ?? []).flatMap((o) => o.games ?? [])]);
+      const versioned = (changes.versions ?? []).flatMap((v) => [v.game, ...v.alternatives]);
+      const ids = new Set([...add, ...remove, ...order, ...secondary, ...main, ...(changes.orders ?? []).flatMap((o) => o.games ?? []), ...versioned]);
       return {
         id: r.id,
         author: r.author,
@@ -254,17 +311,46 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
          WHERE cg.collection_id = ? ORDER BY cg.position`,
       )
       .all(user.id, collection.id) as unknown as (GameRow & { status: Status | null; secondary: number })[];
-    return c.json({
-      ...collection,
-      items: rows.map((r) => ({ ...rowToGame(r), status: r.status, secondary: r.secondary === 1 })),
-      orders: orders(collection.id),
-      proposals: proposals(user, collection),
-    } satisfies CollectionDetail);
+    const others = versions(collection.id);
+    const game = db.prepare("SELECT g.*, l.status FROM games g LEFT JOIN library l ON l.user_id = ? AND l.game_id = g.id WHERE g.id = ?");
+    const choices = new Map(
+      (db.prepare("SELECT game_id, version_id FROM version_choices WHERE user_id = ? AND collection_id = ?").all(user.id, collection.id) as { game_id: number; version_id: number }[]).map(
+        (r) => [r.game_id, r.version_id],
+      ),
+    );
+    const items = rows.map((r): CollectionItem => {
+      const alternatives = (others.get(r.id) ?? []).map((id) => {
+        const row = game.get(user.id, id) as unknown as GameRow & { status: Status | null };
+        return { ...rowToGame(row), status: row.status };
+      });
+      const all = [{ id: r.id, status: r.status }, ...alternatives];
+      const picked = all.find((g) => g.id === choices.get(r.id));
+      // Without a pick: one they finished, else one in their list, else the collection's own.
+      const own = all.find((g) => g.status === "played" || g.status === "platinum") ?? all.find((g) => g.status);
+      return { ...rowToGame(r), status: r.status, secondary: r.secondary === 1, versions: alternatives, shown: (picked ?? own ?? all[0]!).id, chosen: picked !== undefined };
+    });
+    return c.json({ ...collection, items, orders: orders(collection.id), proposals: proposals(user, collection) } satisfies CollectionDetail);
+  });
+
+  /** Picks which version of a game the user sees; null goes back to choosing by their list. */
+  app.put("/api/collections/:id/versions/:game", async (c) => {
+    const { version } = await body(c);
+    const collection = one(c);
+    const game = gameParam(c, "game");
+    const userId = c.get("user").id;
+    if (!gameIds(collection.id).includes(game)) throw notFound("Ese juego no está en la colección", "That game is not in the collection");
+    if (version === null) {
+      db.prepare("DELETE FROM version_choices WHERE user_id = ? AND collection_id = ? AND game_id = ?").run(userId, collection.id, game);
+    } else {
+      if (version !== game && !versions(collection.id).get(game)?.includes(version as number)) throw bad("Esa versión no está en la colección", "That version is not in the collection");
+      db.prepare("INSERT OR REPLACE INTO version_choices (user_id, collection_id, game_id, version_id) VALUES (?, ?, ?, ?)").run(userId, collection.id, game, version as number);
+    }
+    return c.body(null, 204);
   });
 
   app.post("/api/collections", async (c) => {
-    const { name, description, add, order, secondary, orders } = await body(c);
-    const changes = await changesFields({ name, description, add, order, secondary, orders });
+    const { name, description, add, order, secondary, orders, versions } = await body(c);
+    const changes = await changesFields({ name, description, add, order, secondary, orders, versions });
     const user = c.get("user");
     const id = transaction(db, () => {
       const row = db
