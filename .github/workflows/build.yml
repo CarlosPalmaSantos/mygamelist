@@ -96,8 +96,6 @@ jobs:
           # musl builds are static, so they run on any Linux distribution.
           - { name: linux-x64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
           - { name: linux-arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          # Termux needs Android's own libc: DNS does not work there with musl.
-          - { name: termux-arm64, runner: ubuntu-24.04, target: aarch64-linux-android }
     steps:
       - uses: actions/checkout@v7
       - run: rustup target add ${{ matrix.target }}
@@ -105,16 +103,7 @@ jobs:
         with:
           workspaces: tui
           key: ${{ matrix.target }}
-      - if: endsWith(matrix.target, 'musl')
-        run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
-      - if: matrix.name == 'termux-arm64'
-        run: |
-          bin="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          {
-            echo "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$bin/aarch64-linux-android26-clang"
-            echo "CC_aarch64_linux_android=$bin/aarch64-linux-android26-clang"
-            echo "AR_aarch64_linux_android=$bin/llvm-ar"
-          } >> "$GITHUB_ENV"
+      - run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
       - name: Take the version from the tag
         if: github.ref_type == 'tag'
         run: echo "MYGAMELIST_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
@@ -122,7 +111,6 @@ jobs:
         run: cargo test --locked --manifest-path tui/Cargo.toml
       - run: cargo build --release --locked --manifest-path tui/Cargo.toml --target ${{ matrix.target }}
       - name: Check that it runs
-        if: endsWith(matrix.target, 'musl')
         run: tui/target/${{ matrix.target }}/release/mygamelist --version
       - run: tar -czf mygamelist-tui-${{ matrix.name }}.tar.gz -C tui/target/${{ matrix.target }}/release mygamelist
       - uses: actions/upload-artifact@v7

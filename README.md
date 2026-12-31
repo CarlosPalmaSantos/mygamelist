@@ -22,7 +22,6 @@ Everything comes ready to use in the [latest release](https://github.com/CarlosP
 | [`mygamelist.apk`](https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist.apk) | Android app |
 | [`mygamelist-tui-linux-x64.tar.gz`](https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist-tui-linux-x64.tar.gz) | Terminal client for Linux on Intel or AMD |
 | [`mygamelist-tui-linux-arm64.tar.gz`](https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist-tui-linux-arm64.tar.gz) | Terminal client for Linux on ARM, such as a Raspberry Pi |
-| [`mygamelist-tui-termux-arm64.tar.gz`](https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist-tui-termux-arm64.tar.gz) | Terminal client for Termux |
 
 ## IGDB keys
 
