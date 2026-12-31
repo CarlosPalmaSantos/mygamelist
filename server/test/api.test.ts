@@ -433,3 +433,34 @@ test("an added game in someone else's collection cannot be deleted", async () =>
   await bob("PATCH", `/api/collections/${collection.id}`, { remove: [game.id] });
   assert.equal((await ana("DELETE", `/api/games/${game.id}`)).status, 204);
 });
+
+test("collections have main and secondary games, and several orders", async () => {
+  const { register } = setup();
+  const ana = await register("ana");
+  const bob = await register("bob");
+  const { id } = (
+    await ana("POST", "/api/collections", { name: "Saga", add: [METROID, HADES], secondary: [HADES], orders: [{ name: "Cronológico", games: [HADES, METROID] }] })
+  ).json;
+  const url = `/api/collections/${id}`;
+  await ana("PUT", `/api/library/${HADES}`, { status: "played" });
+  let detail = (await ana("GET", url)).json;
+  assert.deepEqual([detail.games, detail.done, detail.extras, detail.extrasDone], [1, 0, 1, 1]);
+  assert.deepEqual(detail.items.map((g: { secondary: boolean }) => g.secondary), [false, true]);
+  const [first] = detail.orders;
+  assert.deepEqual([first.name, first.games], ["Cronológico", [HADES, METROID]]);
+
+  assert.equal((await ana("PATCH", url, { orders: [{ name: "cronológico", games: [METROID] }] })).status, 409);
+  assert.equal((await ana("PATCH", url, { orders: [{ name: "Vacío", games: [] }] })).status, 400);
+  assert.equal((await bob("POST", `${url}/proposals`, { orders: [{ id: first.id, name: "Cronológico", games: [HADES, METROID] }] })).status, 400);
+
+  // Proposals may arrive after what they change is gone.
+  await bob("POST", `${url}/proposals`, { main: [HADES], orders: [{ id: first.id, name: "Historia" }, { name: "Corto", games: [METROID] }] });
+  await ana("PATCH", url, { orders: [{ id: first.id, delete: true }] });
+  const [proposal] = (await ana("GET", url)).json.proposals;
+  assert.equal((await ana("POST", `${url}/proposals/${proposal.id}/accept`)).status, 204);
+  detail = (await ana("GET", url)).json;
+  assert.deepEqual([detail.games, detail.extras, detail.orders.map((o: { name: string }) => o.name)], [2, 0, ["Corto"]]);
+
+  await ana("PATCH", url, { remove: [METROID] });
+  assert.deepEqual((await ana("GET", url)).json.orders, []);
+});

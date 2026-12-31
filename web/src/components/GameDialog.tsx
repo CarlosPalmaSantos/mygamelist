@@ -16,6 +16,7 @@ import { useAction } from "../queries.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { coverUrl } from "./Cover.tsx";
 import { useToast } from "./Toast.tsx";
+import { useDiscardGuard } from "./useDiscardGuard.tsx";
 
 /** Shrinks a photo to cover size, cropped to 3:4, as the JPEG the server expects. */
 async function toCover(file: File): Promise<Blob> {
@@ -55,6 +56,10 @@ export function GameDialog({ game, initialName = "", onClose, onSaved, onDeleted
   const fullScreen = useMediaQuery("(max-width: 600px)");
   const toast = useToast();
 
+  const form = JSON.stringify([name, releaseDate, genres, platforms, summary]);
+  const [opened] = useState(form);
+  const guard = useDiscardGuard(form !== opened || cover !== null, onClose);
+
   useEffect(() => () => { if (cover) URL.revokeObjectURL(cover.url); }, [cover]);
 
   const save = useAction(
@@ -65,11 +70,15 @@ export function GameDialog({ game, initialName = "", onClose, onSaved, onDeleted
       return cover ? api.setCover(saved.id, cover.blob) : saved;
     },
     (saved) => {
+      guard.done();
       onClose();
       onSaved?.(saved);
     },
   );
-  const remove = useAction(api.deleteGame, onDeleted);
+  const remove = useAction(api.deleteGame, () => {
+    guard.done();
+    onDeleted?.();
+  });
 
   const pick = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -87,7 +96,7 @@ export function GameDialog({ game, initialName = "", onClose, onSaved, onDeleted
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={guard.close}
       fullWidth
       maxWidth="sm"
       fullScreen={fullScreen}
@@ -147,9 +156,10 @@ export function GameDialog({ game, initialName = "", onClose, onSaved, onDeleted
       </DialogContent>
       <DialogActions sx={{ p: 2 }}>
         {game && <Button color="error" disabled={remove.busy} onClick={() => setDeleting(true)} sx={{ mr: "auto" }}>{t.delete}</Button>}
-        <Button onClick={onClose}>{t.cancel}</Button>
+        <Button onClick={guard.close}>{t.cancel}</Button>
         <Button variant="contained" disabled={!name.trim() || save.busy} onClick={() => save.run()}>{game ? t.save : t.add}</Button>
       </DialogActions>
+      {guard.dialog}
       {game && (
         <ConfirmDialog
           open={deleting}

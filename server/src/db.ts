@@ -144,6 +144,25 @@ const MIGRATIONS = [
   DELETE FROM folders WHERE public = 1;
   ALTER TABLE folders DROP COLUMN public;
   `,
+  `
+  ALTER TABLE collection_games ADD COLUMN secondary INTEGER NOT NULL DEFAULT 0;
+
+  -- Other ways to play through a collection, each with the games it picks.
+  CREATE TABLE collection_orders (
+    id INTEGER PRIMARY KEY,
+    collection_id INTEGER NOT NULL REFERENCES collections ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE (collection_id, name)
+  ) STRICT;
+
+  -- Kept a subset of the collection's games by the server.
+  CREATE TABLE order_games (
+    order_id INTEGER NOT NULL REFERENCES collection_orders ON DELETE CASCADE,
+    game_id INTEGER NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (order_id, game_id)
+  ) STRICT, WITHOUT ROWID;
+  `,
 ];
 
 /** `version` stops at an older schema, to test upgrading from it. */

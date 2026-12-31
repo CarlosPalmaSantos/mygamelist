@@ -1,10 +1,12 @@
 //! Collections: the menu that lists them, the games of an open one, its editor and its proposals.
 
+use std::collections::HashSet;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{App, Confirm, Msg, Open};
 use crate::{
-    api::{Changes, Collection, CollectionDetail, Game, Result, Row},
+    api::{Changes, Collection, CollectionDetail, Game, Order, OrderChange, Result, Row},
     input::Input,
     lang::tr,
 };
@@ -20,6 +22,9 @@ pub struct CollectionMenu {
 pub enum EditorFocus {
     Name,
     Description,
+    /// The line that chooses between the whole list and each order.
+    Tabs,
+    OrderName,
     Games,
     Search,
     Found,
@@ -33,7 +38,18 @@ pub struct Before {
     name: String,
     description: String,
     games: Vec<i64>,
+    secondary: HashSet<i64>,
+    orders: Vec<Order>,
 }
+
+/// An order on the form; `id` is `None` for a new one.
+pub struct Draft {
+    pub id: Option<i64>,
+    pub name: Input,
+    games: Vec<i64>,
+}
+
+const MAX_ORDERS: usize = 10;
 
 /// Creates or edits a collection; for those who cannot edit it, the same form sends a proposal.
 pub struct Editor {
@@ -44,6 +60,10 @@ pub struct Editor {
     pub note: Input,
     pub search: Input,
     pub games: Vec<Game>,
+    pub secondary: HashSet<i64>,
+    pub orders: Vec<Draft>,
+    /// 0 is the whole list; the rest are `orders`, shifted by one.
+    pub tab: usize,
     pub found: Vec<Game>,
     pub at: usize,
     pub found_at: usize,
@@ -62,7 +82,12 @@ impl Editor {
                 name: d.collection.name.clone(),
                 description: d.collection.description.clone(),
                 games: games.iter().map(|g| g.id).collect(),
+                secondary: d.secondary.clone(),
+                orders: d.orders.clone(),
             }),
+            secondary: detail.map_or_else(HashSet::new, |d| d.secondary.clone()),
+            orders: detail.map_or_else(Vec::new, |d| d.orders.iter().map(|o| Draft { id: Some(o.id), name: Input::new(&o.name), games: o.games.clone() }).collect()),
+            tab: 0,
             name: Input::new(detail.map_or("", |d| &d.collection.name)),
             description: Input::new(detail.map_or("", |d| &d.collection.description)),
             note: Input::default(),
@@ -90,7 +115,33 @@ impl Editor {
         let remove = old.iter().copied().filter(|id| !ids.contains(id)).collect();
         // Without an order, the server appends what is new after what stays.
         let appended: Vec<i64> = old.iter().copied().filter(|id| ids.contains(id)).chain(add.iter().copied()).collect();
+        let was_secondary = |id: &i64| self.before.as_ref().is_some_and(|b| b.secondary.contains(id));
+        let secondary = ids.iter().copied().filter(|id| self.secondary.contains(id) && !was_secondary(id)).collect();
+        let main = ids.iter().copied().filter(|id| !self.secondary.contains(id) && was_secondary(id)).collect();
+        let before = self.before.as_ref().map_or(&[][..], |b| &b.orders);
+        let mut orders: Vec<OrderChange> = before
+            .iter()
+            .filter(|o| !self.orders.iter().any(|d| d.id == Some(o.id)))
+            .map(|o| OrderChange { id: Some(o.id), delete: true, ..Default::default() })
+            .collect();
+        for (i, draft) in self.orders.iter().enumerate() {
+            let (name, games) = (draft.name.text().trim().to_owned(), self.order_games(i));
+            let Some(was) = before.iter().find(|o| draft.id == Some(o.id)) else {
+                orders.push(OrderChange { name: Some(name), games, ..Default::default() });
+                continue;
+            };
+            // Leaving the collection takes a game out of its orders by itself.
+            let kept: Vec<i64> = was.games.iter().copied().filter(|id| ids.contains(id)).collect();
+            let renamed = name != was.name;
+            if renamed || games != kept {
+                let games = if games != kept { games } else { vec![] };
+                orders.push(OrderChange { id: draft.id, name: renamed.then_some(name), games, delete: false });
+            }
+        }
         Changes {
+            secondary,
+            main,
+            orders,
             name: (name != old_name).then_some(name),
             description: (description != old_description).then_some(description),
             add,
@@ -99,24 +150,54 @@ impl Editor {
         }
     }
 
+    /// The games of an order that are still in the collection.
+    fn order_games(&self, order: usize) -> Vec<i64> {
+        self.orders[order].games.iter().copied().filter(|id| self.games.iter().any(|g| g.id == *id)).collect()
+    }
+
+    /// The games as the current tab lists them, each with its number if it is part of it.
+    pub fn listed(&self) -> Vec<(&Game, Option<usize>)> {
+        if self.tab == 0 {
+            return self.games.iter().enumerate().map(|(i, g)| (g, Some(i + 1))).collect();
+        }
+        let chosen = self.order_games(self.tab - 1);
+        let inside = chosen.iter().enumerate().filter_map(|(i, id)| self.games.iter().find(|g| g.id == *id).map(|g| (g, Some(i + 1))));
+        inside.chain(self.games.iter().filter(|g| !chosen.contains(&g.id)).map(|g| (g, None))).collect()
+    }
+
+    /// Every order needs a name of its own and some game.
+    fn orders_complete(&self) -> bool {
+        let names: HashSet<String> = self.orders.iter().map(|o| o.name.text().trim().to_lowercase()).collect();
+        names.len() == self.orders.len() && !names.contains("") && (0..self.orders.len()).all(|i| !self.order_games(i).is_empty())
+    }
+
+    /// Whether closing now would lose something.
+    pub fn dirty(&self) -> bool {
+        self.changes() != Changes::default() || !self.note.text().trim().is_empty()
+    }
+
     pub fn input(&mut self) -> Option<&mut Input> {
         match self.focus {
             EditorFocus::Name => Some(&mut self.name),
             EditorFocus::Description => Some(&mut self.description),
             EditorFocus::Search => Some(&mut self.search),
             EditorFocus::Note => Some(&mut self.note),
-            EditorFocus::Games | EditorFocus::Found => None,
+            EditorFocus::OrderName => self.tab.checked_sub(1).map(|i| &mut self.orders[i].name),
+            EditorFocus::Tabs | EditorFocus::Games | EditorFocus::Found => None,
         }
     }
 
     fn step(&mut self, by: isize) {
-        use EditorFocus::{Description, Found, Games, Name, Note, Search};
+        use EditorFocus::{Description, Found, Games, Name, Note, OrderName, Search, Tabs};
+        let all = self.tab == 0;
         let order: Vec<EditorFocus> = [
             Some(Name),
             Some(Description),
+            (!self.games.is_empty() || !self.orders.is_empty()).then_some(Tabs),
+            (!all).then_some(OrderName),
             (!self.games.is_empty()).then_some(Games),
-            Some(Search),
-            (!self.found.is_empty()).then_some(Found),
+            all.then_some(Search),
+            (all && !self.found.is_empty()).then_some(Found),
             self.proposing().then_some(Note),
         ]
         .into_iter()
@@ -126,11 +207,38 @@ impl Editor {
         self.focus = order[(at + by).rem_euclid(order.len() as isize) as usize];
     }
 
+    fn show_tab(&mut self, tab: usize) {
+        self.tab = tab.min(self.orders.len());
+        self.at = 0;
+    }
+
+    fn key_in_tabs(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Left | KeyCode::Char('h') => self.show_tab(self.tab.saturating_sub(1)),
+            KeyCode::Right | KeyCode::Char('l') => self.show_tab(self.tab + 1),
+            KeyCode::Char('n') if self.orders.len() < MAX_ORDERS => {
+                // Starting from the whole list is quicker than adding games one by one.
+                let games = self.games.iter().map(|g| g.id).collect();
+                self.orders.push(Draft { id: None, name: Input::default(), games });
+                self.show_tab(self.orders.len());
+                self.focus = EditorFocus::OrderName;
+            }
+            KeyCode::Char('x') | KeyCode::Delete if self.tab > 0 => {
+                self.orders.remove(self.tab - 1);
+                self.show_tab(self.tab - 1);
+            }
+            KeyCode::Down | KeyCode::Enter => self.step(1),
+            KeyCode::Up => self.step(-1),
+            _ => {}
+        }
+    }
+
     fn key_in_games(&mut self, key: KeyEvent) {
         let last = self.games.len().saturating_sub(1);
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => self.at = self.at.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.at = (self.at + 1).min(last),
+            _ if self.tab > 0 => self.key_in_order(key),
             KeyCode::Char('K') if self.at > 0 => {
                 self.games.swap(self.at, self.at - 1);
                 self.at -= 1;
@@ -138,6 +246,13 @@ impl Editor {
             KeyCode::Char('J') if self.at < last => {
                 self.games.swap(self.at, self.at + 1);
                 self.at += 1;
+            }
+            KeyCode::Char('s') => {
+                if let Some(id) = self.games.get(self.at).map(|g| g.id)
+                    && !self.secondary.remove(&id)
+                {
+                    self.secondary.insert(id);
+                }
             }
             KeyCode::Char('x') | KeyCode::Delete if !self.games.is_empty() => {
                 self.games.remove(self.at);
@@ -148,6 +263,29 @@ impl Editor {
             }
             _ => {}
         }
+    }
+
+    fn key_in_order(&mut self, key: KeyEvent) {
+        let Some(id) = self.listed().get(self.at).map(|(g, _)| g.id) else { return };
+        let order = self.tab - 1;
+        let mut games = self.order_games(order);
+        let inside = games.iter().position(|g| *g == id);
+        match (key.code, inside) {
+            (KeyCode::Char(' ') | KeyCode::Enter, None) => games.push(id),
+            (KeyCode::Char(' ' | 'x') | KeyCode::Enter | KeyCode::Delete, Some(i)) => {
+                games.remove(i);
+            }
+            (KeyCode::Char('K'), Some(i)) if i > 0 => {
+                games.swap(i, i - 1);
+                self.at -= 1;
+            }
+            (KeyCode::Char('J'), Some(i)) if i + 1 < games.len() => {
+                games.swap(i, i + 1);
+                self.at += 1;
+            }
+            _ => return,
+        }
+        self.orders[order].games = games;
     }
 }
 
@@ -187,6 +325,7 @@ impl App {
         self.collections = None;
         self.prompt = None;
         self.query = collection.name.clone();
+        self.order = None;
         self.found_filter = Input::default();
         self.searching = true;
         self.results = Some(vec![]);
@@ -211,7 +350,9 @@ impl App {
         match opened {
             Ok(detail) => {
                 let selected = self.selected().map(|r| r.game.id);
-                self.results = Some(detail.rows.clone());
+                // It may have been deleted meanwhile.
+                self.order = self.order.filter(|id| detail.orders.iter().any(|o| o.id == *id));
+                self.results = Some(detail.ordered(self.order));
                 if let Some(at) = &mut self.proposals {
                     *at = (*at).min(detail.proposals.len().saturating_sub(1));
                 }
@@ -281,6 +422,19 @@ impl App {
         }
     }
 
+    /// The whole list, then each order, and round again.
+    pub(super) fn next_order(&mut self) {
+        let Some(detail) = self.open_detail() else { return };
+        let at = detail.orders.iter().position(|o| Some(o.id) == self.order).map_or(0, |i| i + 1);
+        let order = detail.orders.get(at).map(|o| o.id);
+        let rows = detail.ordered(order);
+        let selected = self.selected().map(|r| r.game.id);
+        self.order = order;
+        self.results = Some(rows);
+        self.list.select(Some(0));
+        self.select_game(selected);
+    }
+
     pub(super) fn show_proposals(&mut self) {
         if !self.searching && self.open_detail().is_some() {
             self.proposals = Some(0);
@@ -346,6 +500,10 @@ impl App {
             self.notice = Some((tr("Ponle un nombre", "Give it a name").into(), true));
             return;
         }
+        if !editor.orders_complete() {
+            self.notice = Some((tr("Cada orden necesita un nombre distinto y algún juego", "Every order needs its own name and some game").into(), true));
+            return;
+        }
         if changes == Changes::default() {
             self.notice = Some((tr("No has cambiado nada", "Nothing has changed").into(), true));
             return;
@@ -367,10 +525,12 @@ impl App {
     pub(super) fn editor_key(&mut self, key: KeyEvent) {
         let Some(editor) = &mut self.editor else { return };
         match (key.code, editor.focus) {
+            (KeyCode::Esc, _) if editor.dirty() => self.confirm = Some(Confirm::Discard),
             (KeyCode::Esc, _) => self.editor = None,
             (KeyCode::Char('s'), _) if key.modifiers.contains(KeyModifiers::CONTROL) => self.save_editor(),
             (KeyCode::Tab, _) => editor.step(1),
             (KeyCode::BackTab, _) => editor.step(-1),
+            (_, EditorFocus::Tabs) => editor.key_in_tabs(key),
             (_, EditorFocus::Games) => editor.key_in_games(key),
             (KeyCode::Up | KeyCode::Char('k'), EditorFocus::Found) if editor.found_at > 0 => editor.found_at -= 1,
             (KeyCode::Up | KeyCode::Char('k'), EditorFocus::Found) => editor.focus = EditorFocus::Search,

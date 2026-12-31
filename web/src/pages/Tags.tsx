@@ -15,6 +15,7 @@ import { useState } from "react";
 import { api } from "../api.ts";
 import { AddTag } from "../components/AddTag.tsx";
 import { Loaded, Page } from "../components/Page.tsx";
+import { useDiscardGuard } from "../components/useDiscardGuard.tsx";
 import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
 
@@ -69,10 +70,15 @@ export function TagsPage() {
 function EditTag({ tag, onClose }: { tag: Tag; onClose(): void }) {
   const t = useMessages();
   const [name, setName] = useState(tag.name);
-  const rename = useAction(api.renameTag, onClose);
-  const remove = useAction(api.deleteTag, onClose);
+  const guard = useDiscardGuard(name !== tag.name, onClose);
+  const finish = () => {
+    guard.done();
+    onClose();
+  };
+  const rename = useAction(api.renameTag, finish);
+  const remove = useAction(api.deleteTag, finish);
   return (
-    <Dialog open onClose={onClose} fullWidth maxWidth="xs">
+    <Dialog open onClose={guard.close} fullWidth maxWidth="xs">
       <DialogTitle>{t.editTag}</DialogTitle>
       <DialogContent>
         <TextField fullWidth autoFocus label={t.name} value={name} onChange={(e) => setName(e.target.value)} sx={{ mt: 1 }} slotProps={{ htmlInput: { maxLength: 60 } }} />
@@ -80,9 +86,10 @@ function EditTag({ tag, onClose }: { tag: Tag; onClose(): void }) {
       </DialogContent>
       <DialogActions sx={{ p: 2 }}>
         <Button color="error" disabled={remove.busy} onClick={() => remove.run(tag.id)} sx={{ mr: "auto" }}>{t.delete}</Button>
-        <Button onClick={onClose}>{t.cancel}</Button>
+        <Button onClick={guard.close}>{t.cancel}</Button>
         <Button variant="contained" disabled={!name.trim() || rename.busy} onClick={() => rename.run(tag.id, name)}>{t.save}</Button>
       </DialogActions>
+      {guard.dialog}
     </Dialog>
   );
 }

@@ -135,6 +135,8 @@ pub struct Form {
     pub selected: HashSet<i64>,
     pub focus: Field,
     pub busy: bool,
+    /// `snapshot` as the form opened, to know whether anything changed.
+    opened: String,
 }
 
 impl Form {
@@ -142,7 +144,7 @@ impl Form {
         let date = |d: Option<&String>| Input::new(d.map_or("", |s| s));
         let mut tags = detail.available_tags.clone();
         tags.sort_by_key(|t| t.game_id.is_none());
-        Self {
+        let mut form = Self {
             game_id: detail.game.id,
             game_name: detail.game.name.clone(),
             id: run.map(|r| r.id),
@@ -155,7 +157,17 @@ impl Form {
             selected: run.map(|r| r.tags.iter().map(|t| t.id).collect()).unwrap_or_default(),
             focus: Field::Started,
             busy: false,
-        }
+            opened: String::new(),
+        };
+        form.opened = form.snapshot();
+        form
+    }
+
+    fn snapshot(&self) -> String {
+        let mut selected: Vec<i64> = self.selected.iter().copied().collect();
+        selected.sort_unstable();
+        let texts = [&self.started, &self.finished, &self.notes, &self.new_challenge, &self.new_tag].map(Input::text);
+        format!("{texts:?}{selected:?}")
     }
 
     /// Fields in the order they appear on screen.
@@ -194,6 +206,7 @@ pub struct GameForm {
     pub fields: [Input; 5],
     pub focus: usize,
     pub busy: bool,
+    opened: [String; 5],
 }
 
 impl GameForm {
@@ -220,7 +233,12 @@ impl GameForm {
             ],
             None => [Input::new(name), Input::default(), Input::default(), Input::default(), Input::default()],
         };
-        Self { id: game.map(|g| g.id), fields, focus: 0, busy: false }
+        let opened = fields.each_ref().map(Input::text);
+        Self { id: game.map(|g| g.id), fields, focus: 0, busy: false, opened }
+    }
+
+    fn snapshot(&self) -> [String; 5] {
+        self.fields.each_ref().map(Input::text)
     }
 }
 
@@ -230,6 +248,8 @@ pub enum Confirm {
     DeleteRun(i64),
     DeleteFolder(i64),
     DeleteCollection(i64),
+    /// Closing a form that has changes.
+    Discard,
     RemoveFromFolder(i64, i64),
     SignOut,
 }
@@ -269,6 +289,8 @@ pub struct App {
     pub proposals: Option<usize>,
     /// Set when the results are a folder's or a collection's games.
     pub open: Option<Open>,
+    /// The order the open collection is shown in; `None` for its whole list.
+    pub order: Option<i64>,
     pub confirm: Option<Confirm>,
     pub help: bool,
     /// Text for the bottom line, and whether it is an error.
@@ -307,6 +329,7 @@ impl App {
             editor: None,
             proposals: None,
             open: None,
+            order: None,
             confirm: None,
             help: false,
             notice: None,
@@ -800,6 +823,7 @@ impl App {
                 self.leave_runs();
                 self.prompt = Some(Prompt::Filter);
             }
+            KeyCode::Char('o') if matches!(self.open, Some(Open::Collection(_))) => self.next_order(),
             KeyCode::Char('o') if self.results.is_none() => {
                 self.sort = self.sort.next();
                 self.select(0);
@@ -894,6 +918,15 @@ impl App {
 
     fn confirmed(&mut self, confirm: Confirm) {
         match confirm {
+            // Only one form is ever open.
+            Confirm::Discard => {
+                self.form = None;
+                self.game_form = None;
+                self.editor = None;
+                if let Some(menu) = &mut self.menu {
+                    menu.naming = None;
+                }
+            }
             Confirm::RemoveGame(id) => self.spawn(move |api| Msg::Saved(api.remove(id), ("Juego quitado de tu lista", "Game removed from your list"))),
             Confirm::DeleteRun(id) => self.spawn(move |api| Msg::Saved(api.delete_playthrough(id), ("Partida borrada", "Playthrough deleted"))),
             Confirm::DeleteFolder(id) => self.spawn(move |api| Msg::FoldersChanged(api.delete_folder(id), ("Carpeta borrada", "Folder deleted"))),
@@ -917,6 +950,7 @@ impl App {
         let Some(form) = &mut self.form else { return };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         match (key.code, form.focus) {
+            (KeyCode::Esc, _) if form.snapshot() != form.opened => self.confirm = Some(Confirm::Discard),
             (KeyCode::Esc, _) => self.form = None,
             (KeyCode::Char('s'), _) if ctrl => self.save_form(),
             (KeyCode::Tab | KeyCode::Down, _) => form.step(1),
@@ -952,6 +986,7 @@ impl App {
         let Some(form) = &mut self.game_form else { return };
         let count = form.fields.len();
         match key.code {
+            KeyCode::Esc if form.snapshot() != form.opened => self.confirm = Some(Confirm::Discard),
             KeyCode::Esc => self.game_form = None,
             KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if form.busy {
@@ -1019,7 +1054,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::api::{Changes, Game, Proposal};
+    use crate::api::{Changes, Game, Order, OrderChange, Proposal};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn row(id: i64, name: &str, status: Status, tags: &[&str]) -> Row {
@@ -1170,6 +1205,9 @@ mod tests {
         assert_eq!(app.menu.as_ref().unwrap().naming.as_ref().unwrap().1.text(), "q");
         draws(&mut app);
         press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.confirm, Some(Confirm::Discard)), "a typed name is not thrown away without asking");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.as_ref().unwrap().naming.is_none());
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Esc);
         assert!(app.open.is_none());
@@ -1180,6 +1218,8 @@ mod tests {
         CollectionDetail {
             collection: Collection { id: 8, name: "Saga".into(), owner: "bob".into(), can_edit, games: 2, ..Default::default() },
             rows: vec![row(2, "Hades", Status::Played, &[]), row(1, "Celeste", Status::Playing, &[])],
+            secondary: HashSet::new(),
+            orders: vec![Order { id: 5, name: "Historia".into(), games: vec![1] }],
             proposals: vec![Proposal {
                 id: 3,
                 author: "eva".into(),
@@ -1220,6 +1260,7 @@ mod tests {
             // To the games, and move the second one up.
             press(&mut app, KeyCode::Tab);
             press(&mut app, KeyCode::Tab);
+            press(&mut app, KeyCode::Tab);
             press(&mut app, KeyCode::Down);
             press(&mut app, KeyCode::Char('K'));
             assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { order: vec![1, 2], ..Default::default() });
@@ -1235,8 +1276,56 @@ mod tests {
             assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { add: vec![4], remove: vec![1], ..Default::default() });
             draws(&mut app);
             press(&mut app, KeyCode::Esc);
+            assert!(matches!(app.confirm, Some(Confirm::Discard)), "changes are not thrown away without asking");
+            draws(&mut app);
+            press(&mut app, KeyCode::Esc);
+            assert!(app.editor.is_some(), "no keeps editing");
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Enter);
             assert!(app.editor.is_none() && app.open.is_some());
         }
+    }
+
+    #[test]
+    fn a_collection_has_orders_and_secondary_games() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('c'));
+        app.message(Msg::Collections(Ok(vec![saga(true).collection])));
+        press(&mut app, KeyCode::Enter);
+        app.message(Msg::Collection(8, Ok(saga(true))));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(names(&app), ["Celeste"], "only the games of the order");
+        draws(&mut app);
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(names(&app).len(), 2);
+
+        press(&mut app, KeyCode::Char('E'));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.editor.is_none() && app.confirm.is_none(), "nothing to lose, nothing to ask");
+        press(&mut app, KeyCode::Char('E'));
+        [KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Char('s')].into_iter().for_each(|k| press(&mut app, k));
+        assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { secondary: vec![2], ..Default::default() });
+        press(&mut app, KeyCode::Char('s'));
+
+        // In the order: add the game it left out and play it first.
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Right);
+        [KeyCode::Tab, KeyCode::Tab, KeyCode::Down, KeyCode::Char(' '), KeyCode::Char('K')].into_iter().for_each(|k| press(&mut app, k));
+        let changed = OrderChange { id: Some(5), games: vec![2, 1], ..Default::default() };
+        assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { orders: vec![changed], ..Default::default() });
+        draws(&mut app);
+
+        // Delete it and make another.
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Char('n'));
+        typed(&mut app, "Corto");
+        let orders = app.editor.as_ref().unwrap().changes().orders;
+        assert_eq!(orders.len(), 2);
+        assert!(orders[0].delete);
+        assert_eq!((orders[1].name.as_deref(), &orders[1].games), (Some("Corto"), &vec![2, 1]));
+        draws(&mut app);
     }
 
     #[test]

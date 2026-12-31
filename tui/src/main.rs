@@ -2,6 +2,7 @@ mod api;
 mod app;
 mod input;
 mod lang;
+mod theme;
 mod ui;
 
 use std::{io, sync::mpsc, time::Duration};
@@ -34,6 +35,7 @@ fn main() -> io::Result<()> {
         println!("mygamelist {version}\n{about}");
         return Ok(());
     }
+    theme::detect();
     let terminal = ratatui::init();
     let _ = execute!(io::stdout(), EnableBracketedPaste);
     let result = run(terminal, session);

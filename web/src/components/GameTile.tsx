@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { Cover } from "./Cover.tsx";
 import { StatusButton } from "./status.tsx";
+import { mocha } from "../theme.ts";
 
 /** A game of a folder or collection: cover, name, status, and room for something in the top corners. */
 export function GameTile({ game, position, action }: { game: GameWithStatus; position?: number; action?: ReactNode }) {
@@ -20,7 +21,7 @@ export function GameTile({ game, position, action }: { game: GameWithStatus; pos
         <StatusButton game={game} status={game.status} />
       </Box>
       {position !== undefined && (
-        <Box sx={{ position: "absolute", top: 8, left: 8, minWidth: 28, height: 28, px: 1, borderRadius: 4, display: "grid", placeItems: "center", fontSize: 14, fontWeight: 700, color: "#fff", bgcolor: "rgba(10, 15, 14, 0.86)" }}>
+        <Box sx={{ position: "absolute", top: 8, left: 8, minWidth: 28, height: 28, px: 1, borderRadius: 4, display: "grid", placeItems: "center", fontSize: 14, fontWeight: 700, color: mocha.text, bgcolor: `${mocha.crust}e0` }}>
           {position}
         </Box>
       )}

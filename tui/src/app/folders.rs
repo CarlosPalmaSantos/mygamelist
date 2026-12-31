@@ -129,7 +129,14 @@ impl App {
         let Some(menu) = &mut self.menu else { return };
         if let Some((id, name)) = &mut menu.naming {
             match key.code {
-                KeyCode::Esc => menu.naming = None,
+                KeyCode::Esc => {
+                    let before = menu.folders.iter().find(|f| Some(f.id) == *id).map_or("", |f| &f.name);
+                    if name.text() == before {
+                        menu.naming = None;
+                    } else {
+                        self.confirm = Some(Confirm::Discard);
+                    }
+                }
                 KeyCode::Enter if !name.text().trim().is_empty() => {
                     let (id, name) = (*id, name.text());
                     let game = menu.game.as_ref().map(|(id, _)| *id);

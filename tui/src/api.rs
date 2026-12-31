@@ -1,5 +1,6 @@
 //! Client for the mygamelist server. Every call blocks, so run them off the UI thread.
 
+use std::collections::HashSet;
 use std::{fs, io, path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -119,6 +120,9 @@ pub struct Collection {
     pub following: bool,
     pub games: usize,
     pub done: usize,
+    /// Secondary games, and those of them finished; `games` and `done` count the main ones.
+    pub extras: usize,
+    pub extras_done: usize,
     /// Proposals waiting for the viewer's decision.
     pub pending: usize,
 }
@@ -136,6 +140,33 @@ pub struct Changes {
     pub remove: Vec<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub order: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secondary: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub main: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orders: Vec<OrderChange>,
+}
+
+/// Without an id it is a new order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct OrderChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub games: Vec<i64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete: bool,
+}
+
+/// A way to play through a collection, with the games it picks.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Order {
+    pub id: i64,
+    pub name: String,
+    pub games: Vec<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -156,7 +187,19 @@ pub struct CollectionDetail {
     pub collection: Collection,
     /// In the collection's order.
     pub rows: Vec<Row>,
+    pub secondary: HashSet<i64>,
+    pub orders: Vec<Order>,
     pub proposals: Vec<Proposal>,
+}
+
+impl CollectionDetail {
+    /// The games of an order, or all of them without one.
+    pub fn ordered(&self, order: Option<i64>) -> Vec<Row> {
+        match self.orders.iter().find(|o| Some(o.id) == order) {
+            Some(o) => o.games.iter().filter_map(|id| self.rows.iter().find(|r| r.game.id == *id)).cloned().collect(),
+            None => self.rows.clone(),
+        }
+    }
 }
 
 /// A line of the list: a game of the user's library, or a search result.
@@ -373,11 +416,20 @@ impl Api {
         struct Detail {
             #[serde(flatten)]
             collection: Collection,
-            items: Vec<Hit>,
+            items: Vec<Item>,
+            orders: Vec<Order>,
             proposals: Vec<Proposal>,
         }
+        #[derive(Deserialize)]
+        struct Item {
+            #[serde(flatten)]
+            hit: Hit,
+            secondary: bool,
+        }
         let detail: Detail = self.request("GET", &format!("/collections/{id}"), None)?;
-        Ok(CollectionDetail { collection: detail.collection, rows: detail.items.into_iter().map(Row::from).collect(), proposals: detail.proposals })
+        let secondary = detail.items.iter().filter(|i| i.secondary).map(|i| i.hit.game.id).collect();
+        let rows = detail.items.into_iter().map(|i| Row::from(i.hit)).collect();
+        Ok(CollectionDetail { collection: detail.collection, rows, secondary, orders: detail.orders, proposals: detail.proposals })
     }
 
     pub fn create_collection(&self, changes: &Changes) -> Result<()> {

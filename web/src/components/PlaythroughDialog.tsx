@@ -17,6 +17,7 @@ import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
 import { AddTag } from "./AddTag.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { useDiscardGuard } from "./useDiscardGuard.tsx";
 
 const today = () => new Date().toLocaleDateString("sv"); // YYYY-MM-DD in local time
 
@@ -36,8 +37,15 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
   const [tagIds, setTagIds] = useState(() => new Set(playthrough?.tags.map((t) => t.id)));
   const [deleting, setDeleting] = useState(false);
   const fullScreen = useMediaQuery("(max-width: 600px)");
-  const save = useAction(api.savePlaythrough, onClose);
-  const remove = useAction(api.deletePlaythrough, onClose);
+  const form = JSON.stringify([startedAt, finishedAt, notes, [...tagIds].sort()]);
+  const [opened] = useState(form);
+  const guard = useDiscardGuard(form !== opened, onClose);
+  const finish = () => {
+    guard.done();
+    onClose();
+  };
+  const save = useAction(api.savePlaythrough, finish);
+  const remove = useAction(api.deletePlaythrough, finish);
   const badOrder = Boolean(startedAt && finishedAt && finishedAt < startedAt);
 
   const toggle = (id: number) =>
@@ -70,7 +78,7 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
   return (
     <Dialog
       open
-      onClose={onClose}
+      onClose={guard.close}
       fullWidth
       maxWidth="sm"
       fullScreen={fullScreen}
@@ -123,7 +131,7 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
         {playthrough && (
           <Button color="error" onClick={() => setDeleting(true)} sx={{ mr: "auto" }}>{t.delete}</Button>
         )}
-        <Button onClick={onClose}>{t.cancel}</Button>
+        <Button onClick={guard.close}>{t.cancel}</Button>
         <Button
           variant="contained"
           disabled={badOrder || save.busy}
@@ -139,6 +147,7 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
           {t.save}
         </Button>
       </DialogActions>
+      {guard.dialog}
       {playthrough && (
         <ConfirmDialog
           open={deleting}

@@ -16,6 +16,7 @@ import { type Game, STATUSES, type Status } from "@mygamelist/shared";
 import { useState } from "react";
 import { api } from "../api.ts";
 import { useMessages } from "../i18n.ts";
+import { mocha } from "../theme.ts";
 import { useAction } from "../queries.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
@@ -28,19 +29,19 @@ export const STATUS_ICONS: Record<Status, SvgIconComponent> = {
   dropped: BlockIcon,
 };
 
-/** Light tones: text on the dark badge over covers, or the fill behind dark text. */
+/** Mocha tones in both themes: text on the dark badge over covers, or the fill behind dark text. */
 const STATUS_COLORS: Record<Status, string> = {
-  pending: "#c3c7cf",
-  playing: "#7fdc8f",
-  paused: "#ffcf70",
-  played: "#8fc9ff",
-  platinum: "#d9c2ff",
-  dropped: "#ffb0a6",
+  pending: mocha.subtext,
+  playing: mocha.green,
+  paused: mocha.yellow,
+  played: mocha.blue,
+  platinum: mocha.pink,
+  dropped: mocha.red,
 };
 
 /** Fills a selected status chip with the colour of its status, in both themes. */
 export const statusFill = (status: Status) => ({
-  "&, &:hover, &.Mui-focusVisible": { bgcolor: STATUS_COLORS[status], color: "#0a0f0e" },
+  "&, &:hover, &.Mui-focusVisible": { bgcolor: STATUS_COLORS[status], color: mocha.crust },
   "& .MuiChip-icon": { color: "inherit" },
 });
 
@@ -67,11 +68,11 @@ export function StatusButton({ game, status, runs }: { game: Game; status: Statu
           height: 32,
           flexShrink: 0,
           borderRadius: 4,
-          bgcolor: "rgba(10, 15, 14, 0.86)",
-          color: status ? STATUS_COLORS[status] : "#fff",
+          bgcolor: `${mocha.crust}e0`,
+          color: status ? STATUS_COLORS[status] : mocha.text,
           fontSize: 12,
           fontWeight: 600,
-          "&:hover": { bgcolor: "#0a0f0e" },
+          "&:hover": { bgcolor: mocha.crust },
           "&:focus-visible": { outline: "3px solid", outlineColor: "primary.main" },
         }}
       >

@@ -7,7 +7,9 @@ One server, several users, three clients: web, Android and terminal.
 
 **Folders** are private: they are your own way to organise the games in your list, and live in *My games*. A game shows in a folder while it has a status.
 
-**Collections** are related games, such as a saga, that everyone on the server sees, in the order their author gave them. You can follow them and see how many of their games you have completed. Anyone can create one. Only its author and the administrators change it; everyone else proposes changes (games, order, name or description), which they accept or reject.
+**Collections** are related games, such as a saga, that everyone on the server sees, in the order their author gave them. Each game is main or secondary, and your progress counts both apart. A collection can also have other play orders (release, chronological…), each with the games it picks. You can follow collections. Anyone can create one. Only its author and the administrators change it; everyone else proposes changes (games, orders, name or description), which they accept or reject.
+
+Forms with unsaved changes ask before being closed. The web and Android clients use [Catppuccin](https://catppuccin.com): Latte when light, Mocha when dark.
 
 The first account of the server is its administrator, and can name others in *Account* on the web.
 
@@ -109,7 +111,7 @@ curl -L https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download
 ./mygamelist
 ```
 
-Press `?` for the keys. `/` filters the list on screen, and `b` searches all games. `c` opens the collections (inside one, `m` follows it, `E` edits it or proposes changes and `P` shows the proposals), `F` opens your folders and `f` puts the selected game in them. Covers need a terminal with Kitty graphics, such as Kitty or Ghostty; others get coloured blocks.
+Press `?` for the keys. `/` filters the list on screen, and `b` searches all games. `c` opens the collections (inside one, `m` follows it, `o` changes the play order, `E` edits it or proposes changes and `P` shows the proposals; in the editor, the line above the games chooses the order, `n` there adds one and `s` marks a game secondary), `F` opens your folders and `f` puts the selected game in them. Covers need a terminal with Kitty graphics, such as Kitty or Ghostty; others get coloured blocks. It uses Catppuccin Latte or Mocha after your terminal's background; set `MYGAMELIST_THEME=latte` or `mocha` to choose.
 
 ## Development
 

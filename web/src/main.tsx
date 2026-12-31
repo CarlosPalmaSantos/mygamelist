@@ -5,7 +5,7 @@ import { ThemeProvider } from "@mui/material/styles";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router";
+import { createBrowserRouter, RouterProvider } from "react-router";
 import { ApiError } from "./api.ts";
 import { App } from "./App.tsx";
 import { ToastProvider } from "./components/Toast.tsx";
@@ -19,6 +19,9 @@ const queryClient = new QueryClient({
 });
 
 handleBackButton();
+
+// A data router, which lets forms with changes hold back a navigation. App declares the routes.
+const router = createBrowserRouter([{ path: "*", element: <App /> }]);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -34,9 +37,7 @@ createRoot(document.getElementById("root")!).render(
       />
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
-          <BrowserRouter>
-            <App />
-          </BrowserRouter>
+          <RouterProvider router={router} />
         </ToastProvider>
       </QueryClientProvider>
     </ThemeProvider>

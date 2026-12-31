@@ -8,10 +8,11 @@ use ratatui::{
 use ratatui_image::{Resize, StatefulImage};
 
 use crate::{
-    api::{CollectionDetail, Playthrough, Proposal, Status},
+    api::{CollectionDetail, Order, Playthrough, Proposal, Status},
     app::{App, CollectionMenu, Confirm, Editor, EditorFocus, Field, Focus, FolderMenu, Form, GameForm, Login, Open, Prompt},
     input::Input,
     lang::{Lang, tr, trf},
+    theme,
 };
 
 const ACCENT: Color = Color::Cyan;
@@ -52,6 +53,11 @@ fn popup(frame: &mut Frame, width: u16, height: u16) -> Rect {
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    draw_screen(frame, app);
+    theme::paint(frame.buffer_mut());
+}
+
+fn draw_screen(frame: &mut Frame, app: &mut App) {
     if let Some(login) = &app.login {
         draw_login(frame, login, app.notice.as_ref());
         return;
@@ -100,7 +106,20 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
         let rows = app.results.iter().flatten();
         let done = rows.clone().filter(|r| matches!(r.status, Some(Status::Played | Status::Platinum))).count();
         let total = rows.count();
+        let (done, total, extras) = match open {
+            Open::Folder(_) => (done, total, None),
+            // Whatever the order on screen, progress speaks of the whole collection.
+            Open::Collection(d) => {
+                let count = |secondary: bool, finished: bool| {
+                    d.rows.iter().filter(|r| d.secondary.contains(&r.game.id) == secondary && (!finished || matches!(r.status, Some(Status::Played | Status::Platinum)))).count()
+                };
+                (count(false, true), count(false, false), Some((count(true, true), count(true, false))).filter(|e| e.1 > 0))
+            }
+        };
         let mut about = trf!("  {done}/{total} completados", "  {done}/{total} completed");
+        if let Some((done, total)) = extras {
+            about += &trf!(" · secundarios ◇ {done}/{total}", " · secondary ◇ {done}/{total}");
+        }
         let name = match open {
             Open::Folder(f) => &f.name,
             Open::Collection(detail) => {
@@ -179,7 +198,14 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
             Open::Folder(_) => tr("Carpeta", "Folder"),
             Open::Collection(_) => tr("Colección", "Collection"),
         };
-        format!(" {kind} · {count} ")
+        let order = match open {
+            Open::Collection(d) if !d.orders.is_empty() => {
+                let name = d.orders.iter().find(|o| Some(o.id) == app.order).map_or(tr("Todos", "All"), |o| &o.name);
+                format!("· {name} (o) ")
+            }
+            _ => String::new(),
+        };
+        format!(" {kind} · {count} {order}")
     } else if app.results.is_some() {
         format!(" {} · {count} ", tr("Búsqueda", "Search"))
     } else {
@@ -208,7 +234,10 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     // A collection numbers its games, and a filter must not renumber them.
     let position = |id: i64| match &app.open {
-        Some(Open::Collection(_)) => app.results.iter().flatten().position(|r| r.game.id == id).map_or(String::new(), |i| format!("{}. ", i + 1)),
+        Some(Open::Collection(d)) => {
+            let mark = if d.secondary.contains(&id) { "◇ " } else { "" };
+            app.results.iter().flatten().position(|r| r.game.id == id).map_or(String::new(), |i| format!("{}. {mark}", i + 1))
+        }
         _ => String::new(),
     };
     let table = Table::new(
@@ -344,7 +373,7 @@ fn draw_bottom(frame: &mut Frame, app: &App, area: Rect) {
                 Some(Open::Collection(d)) if d.collection.can_edit => tr("editar", "edit"),
                 _ => tr("proponer", "propose"),
             };
-            keys(&[help, ("m", tr("seguir", "follow")), ("E", edit), ("P", tr("propuestas", "proposals")), ("1-6", tr("estado", "status")), ("Esc", tr("volver", "back"))])
+            keys(&[help, ("o", tr("orden", "order")), ("m", tr("seguir", "follow")), ("E", edit), ("P", tr("propuestas", "proposals")), ("1-6", tr("estado", "status")), ("Esc", tr("volver", "back"))])
         }
         (None, Focus::List) => keys(&[
             help,
@@ -529,6 +558,7 @@ fn draw_confirm(frame: &mut Frame, app: &App, confirm: Confirm) {
             let name = app.selected().map_or("", |r| &r.game.name);
             trf!("¿Quitar «{name}» de la carpeta?", "Remove “{name}” from the folder?")
         }
+        Confirm::Discard => tr("¿Descartar los cambios? No se han guardado.", "Discard your changes? They have not been saved.").into(),
         Confirm::SignOut => tr("¿Cerrar la sesión?", "Sign out?").into(),
     };
     let area = popup(frame, 54, 7);
@@ -598,7 +628,7 @@ fn draw_help(frame: &mut Frame) {
     key("m  E  P", tr("en una colección: seguir, editar, propuestas", "in a collection: follow, edit, proposals"));
     key("F", tr("mis carpetas", "my folders"));
     key("f", tr("meter el juego en carpetas", "put the game in folders"));
-    key("o", tr("cambiar el orden", "change the order"));
+    key("o", tr("cambiar el orden de la lista", "change the order of the list"));
     key("a", tr("añadir un juego que no está en IGDB", "add a game that IGDB does not have"));
     key("e", tr("editar un juego añadido por ti", "edit a game you added"));
     key("1-6", tr("cambiar el estado del juego", "change the status of the game"));
@@ -632,6 +662,10 @@ fn draw_collections(frame: &mut Frame, menu: &CollectionMenu) {
             let (done, games, owner) = (c.done, c.games, &c.owner);
             let mark = if c.following { "★ " } else { "  " };
             let mut spans = vec![mark.fg(Color::Yellow), c.name.clone().into(), format!("  {done}/{games}").dark_gray()];
+            if c.extras > 0 {
+                let (done, extras) = (c.extras_done, c.extras);
+                spans.push(format!(" ◇ {done}/{extras}").dark_gray());
+            }
             if !c.mine {
                 spans.push(trf!("  de {owner}", "  by {owner}").dark_gray());
             }
@@ -657,7 +691,7 @@ fn draw_collections(frame: &mut Frame, menu: &CollectionMenu) {
 }
 
 /// What a proposal would do, one line per change.
-fn proposal_lines(p: &Proposal) -> Vec<String> {
+fn proposal_lines(p: &Proposal, orders: &[Order]) -> Vec<String> {
     let names = |ids: &[i64]| ids.iter().map(|id| p.games.iter().find(|g| g.id == *id).map_or("?", |g| &g.name)).collect::<Vec<_>>().join(", ");
     let c = &p.changes;
     let mut lines = vec![];
@@ -667,9 +701,27 @@ fn proposal_lines(p: &Proposal) -> Vec<String> {
     if let Some(text) = &c.description {
         lines.push(trf!("Descripción: {text}", "Description: {text}"));
     }
-    for (ids, es, en) in [(&c.add, "Añadir", "Add"), (&c.remove, "Quitar", "Remove"), (&c.order, "Nuevo orden", "New order")] {
+    for (ids, es, en) in [(&c.add, "Añadir", "Add"), (&c.remove, "Quitar", "Remove"), (&c.order, "Reordenar la lista", "Reorder the list"), (&c.secondary, "Pasar a secundarios", "Make secondary"), (&c.main, "Pasar a principales", "Make main")] {
         if !ids.is_empty() {
             lines.push(format!("{}: {}", tr(es, en), names(ids)));
+        }
+    }
+    for o in &c.orders {
+        let Some(id) = o.id else {
+            let (name, games) = (o.name.as_deref().unwrap_or(""), names(&o.games));
+            lines.push(trf!("Nuevo orden «{name}»: {games}", "New order “{name}”: {games}"));
+            continue;
+        };
+        let old = orders.iter().find(|x| x.id == id).map_or(tr("orden borrado", "deleted order"), |x| &x.name);
+        if o.delete {
+            lines.push(trf!("Borrar el orden «{old}»", "Delete the order “{old}”"));
+        }
+        if let Some(name) = &o.name {
+            lines.push(trf!("Renombrar el orden «{old}» a «{name}»", "Rename the order “{old}” to “{name}”"));
+        }
+        if !o.games.is_empty() {
+            let games = names(&o.games);
+            lines.push(trf!("Cambiar el orden «{old}»: {games}", "Change the order “{old}”: {games}"));
         }
     }
     lines
@@ -691,7 +743,7 @@ fn draw_proposals(frame: &mut Frame, detail: &CollectionDetail, at: usize, notic
         // Lines are cut by hand: a list does not wrap them.
         let width = usize::from(body.width.saturating_sub(4)).max(8);
         let note = (!p.note.is_empty()).then(|| format!("“{}”", p.note));
-        for text in proposal_lines(p).into_iter().chain(note) {
+        for text in proposal_lines(p, &detail.orders).into_iter().chain(note) {
             let chars: Vec<char> = text.chars().collect();
             lines.extend(chars.chunks(width).map(|c| Line::from(format!("  {}", c.iter().collect::<String>()))));
         }
@@ -738,12 +790,14 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
     let heading = |text: &'static str, on: bool| Line::from(text).style(if on { Style::new().fg(ACCENT).bold() } else { Style::new().bold() });
 
     let note = if editor.proposing() { 1 } else { 0 };
-    let [top, games_title, games, search, found, note_area, foot] = Layout::vertical([
+    let all = editor.tab == 0;
+    let [top, tabs, games_title, games, search, found, note_area, foot] = Layout::vertical([
         Constraint::Length(3),
         Constraint::Length(1),
-        Constraint::Fill(3),
         Constraint::Length(1),
-        Constraint::Fill(2),
+        Constraint::Fill(3),
+        Constraint::Length(u16::from(all)),
+        Constraint::Fill(if all { 2 } else { 0 }),
         Constraint::Length(note),
         Constraint::Length(2),
     ])
@@ -753,12 +807,36 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
         field_line(tr("Descripción", "Description"), &editor.description, focused(EditorFocus::Description), false),
     ];
     frame.render_widget(Paragraph::new(fields), top);
-    frame.render_widget(heading(tr("Juegos, en orden", "Games, in order"), focused(EditorFocus::Games)), games_title);
+    let names = std::iter::once(tr("Todos", "All").to_owned()).chain(editor.orders.iter().map(|o| match o.name.text() {
+        name if name.is_empty() => tr("(sin nombre)", "(unnamed)").to_owned(),
+        name => name,
+    }));
+    let mut spans = vec![];
+    for (i, name) in names.enumerate() {
+        let style = match (i == editor.tab, focused(EditorFocus::Tabs)) {
+            (true, true) => Style::new().fg(ACCENT).bold().reversed(),
+            (true, false) => Style::new().bold().reversed(),
+            _ => Style::new().dark_gray(),
+        };
+        spans.extend([Span::styled(format!(" {name} "), style), " ".into()]);
+    }
+    frame.render_widget(Line::from(spans), tabs);
+    match editor.tab.checked_sub(1) {
+        None => frame.render_widget(heading(tr("Juegos, en orden (◇ secundario)", "Games, in order (◇ secondary)"), focused(EditorFocus::Games)), games_title),
+        Some(i) => frame.render_widget(field_line(tr("Nombre del orden", "Order name"), &editor.orders[i].name, focused(EditorFocus::OrderName), false), games_title),
+    }
     let selected = |on: bool, at: usize| ListState::default().with_selected(on.then_some(at));
     let highlight = Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED);
-    let items = editor.games.iter().enumerate().map(|(i, g)| ListItem::new(format!("{:>3}. {}", i + 1, g.name)));
+    let items = editor.listed().into_iter().map(|(g, number)| {
+        let mark = if editor.secondary.contains(&g.id) { "◇ " } else { "" };
+        match number {
+            Some(n) => ListItem::new(format!("{n:>3}. {mark}{}", g.name)),
+            None => ListItem::new(format!("  +  {mark}{}", g.name)).dark_gray(),
+        }
+    });
     frame.render_stateful_widget(List::new(items).highlight_style(highlight), games, &mut selected(focused(EditorFocus::Games), editor.at));
-    frame.render_widget(field_line(tr("Buscar juego", "Find a game"), &editor.search, focused(EditorFocus::Search), false), search);
+    if all {
+        frame.render_widget(field_line(tr("Buscar juego", "Find a game"), &editor.search, focused(EditorFocus::Search), false), search);
     if editor.searching {
         frame.render_widget(tr("  Buscando…", "  Searching…").dark_gray(), found);
     } else {
@@ -769,6 +847,7 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
         });
         frame.render_stateful_widget(List::new(items).highlight_style(highlight), found, &mut selected(focused(EditorFocus::Found), editor.found_at));
     }
+    }
     if editor.proposing() {
         frame.render_widget(field_line(tr("Comentario", "Comment"), &editor.note, focused(EditorFocus::Note), false), note_area);
     }
@@ -778,7 +857,14 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
             let save = if editor.proposing() { tr("enviar", "send") } else { tr("guardar", "save") };
             let mut list = vec![("Tab", tr("campo", "field"))];
             match editor.focus {
-                EditorFocus::Games => list.extend([("K J", tr("subir, bajar", "move up, down")), ("x", tr("quitar", "remove"))]),
+                EditorFocus::Tabs => {
+                    list.extend([("← →", tr("elegir", "choose")), ("n", tr("nuevo orden", "new order"))]);
+                    if !all {
+                        list.push(("x", tr("borrar orden", "delete order")));
+                    }
+                }
+                EditorFocus::Games if all => list.extend([("K J", tr("subir, bajar", "move up, down")), ("s", tr("secundario", "secondary")), ("x", tr("quitar", "remove"))]),
+                EditorFocus::Games => list.extend([("K J", tr("subir, bajar", "move up, down")), (tr("Espacio", "Space"), tr("meter o sacar", "put in or take out"))]),
                 EditorFocus::Search => list.push(("Enter", tr("buscar", "search"))),
                 EditorFocus::Found => list.push(("Enter", tr("añadir o quitar", "add or remove"))),
                 _ => {}

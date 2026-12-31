@@ -42,12 +42,16 @@ function Detail({ collection }: { collection: CollectionDetail }) {
   const navigate = useNavigate();
   const [editing, setEditing] = useState(false);
   const follow = useAction(api.follow);
+  const [orderId, setOrderId] = useState<number | null>(null);
+  // null, or one deleted meanwhile, shows the whole list.
+  const order = collection.orders.find((o) => o.id === orderId);
+  const items = order ? order.games.flatMap((id) => collection.items.find((g) => g.id === id) ?? []) : collection.items;
   return (
     <>
       <Typography variant="h4" component="h1" sx={{ overflowWrap: "anywhere" }}>{collection.name}</Typography>
       <Typography color="text.secondary" sx={{ mt: 0.5 }}>{collection.mine ? t.yours : t.by(collection.owner)}</Typography>
       {collection.description && <Typography sx={{ mt: 1.5, maxWidth: "68ch", whiteSpace: "pre-line" }}>{collection.description}</Typography>}
-      <Progress done={collection.done} total={collection.games} />
+      <Progress done={collection.done} total={collection.games} extras={collection.extras} extrasDone={collection.extrasDone} />
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 2 }}>
         <Button
           variant={collection.following ? "outlined" : "contained"}
@@ -70,9 +74,20 @@ function Detail({ collection }: { collection: CollectionDetail }) {
         </Box>
       )}
 
-      {collection.items.length ? (
+      {collection.orders.length > 0 && (
+        <Box role="group" aria-label={t.orders} sx={{ display: "flex", flexWrap: "wrap", gap: 1, mt: 3 }}>
+          {[{ id: null, name: t.allGames }, ...collection.orders].map((o) => {
+            const on = o.id === (order?.id ?? null);
+            return <Chip key={o.id ?? "all"} label={o.name} aria-pressed={on} color={on ? "primary" : "default"} variant={on ? "filled" : "outlined"} onClick={() => setOrderId(o.id)} />;
+          })}
+        </Box>
+      )}
+
+      {items.length ? (
         <Box sx={{ ...GAME_GRID, mt: 3 }}>
-          {collection.items.map((game, i) => <GameTile key={game.id} game={game} position={i + 1} />)}
+          {items.map((game, i) => (
+            <GameTile key={game.id} game={game} position={i + 1} action={game.secondary && <Chip size="small" color="secondary" label={t.secondary} />} />
+          ))}
         </Box>
       ) : (
         <Empty title={t.emptyCollection} />
@@ -88,13 +103,22 @@ function ProposalCard({ collection, proposal: p }: { collection: CollectionDetai
   const decide = useAction(api.decide);
   const withdraw = useAction(api.withdraw);
   const names = (ids: number[]) => ids.map((id) => p.games.find((g) => g.id === id)?.name ?? "?").join(", ");
-  const { name, description, add, remove, order } = p.changes;
+  const { name, description, add, remove, order, secondary, main, orders = [] } = p.changes;
+  const orderLines = orders.flatMap((o) => {
+    if (o.id === undefined) return t.changeNewOrder(o.name!, names(o.games!));
+    const current = collection.orders.find((x) => x.id === o.id)?.name ?? t.deletedOrder;
+    if (o.delete) return t.changeOrderDelete(current);
+    return [o.name !== undefined && t.changeOrderName(current, o.name), o.games && t.changeOrderGames(current, names(o.games))].filter(Boolean) as string[];
+  });
   const lines = [
     name !== undefined && t.changeName(name),
     description !== undefined && t.changeDescription(description),
     add && t.changeAdd(names(add)),
     remove && t.changeRemove(names(remove)),
     order && t.changeOrder(names(order)),
+    secondary && t.changeSecondary(names(secondary)),
+    main && t.changeMain(names(main)),
+    ...orderLines,
   ].filter(Boolean) as string[];
   return (
     <Paper sx={{ p: 2, borderRadius: 4 }}>

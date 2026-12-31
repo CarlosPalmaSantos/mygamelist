@@ -10,23 +10,24 @@ interface Props {
   title: string;
   text: string;
   action: string;
+  cancel?: string;
   onConfirm(): void;
   onClose(): void;
 }
 
-export function ConfirmDialog({ open, title, text, action, onConfirm, onClose }: Props) {
+export function ConfirmDialog({ open, title, text, action, cancel, onConfirm, onClose }: Props) {
   const t = useMessages();
   return (
     <Dialog open={open} onClose={onClose}>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>{text}</DialogContent>
       <DialogActions sx={{ p: 2 }}>
-        <Button onClick={onClose}>{t.cancel}</Button>
+        <Button onClick={onClose}>{cancel ?? t.cancel}</Button>
         <Button
           color="error"
           onClick={() => {
-            onClose();
             onConfirm();
+            onClose();
           }}
         >
           {action}

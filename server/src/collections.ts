@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { Collection, CollectionChanges, CollectionDetail, Game, Proposal, Status } from "@mygamelist/shared";
+import type { Collection, CollectionChanges, CollectionDetail, CollectionOrder, Game, OrderChange, Proposal, Status } from "@mygamelist/shared";
 import type { Context, Hono } from "hono";
 import type { Env } from "./app.ts";
 import { transaction } from "./db.ts";
@@ -7,12 +7,15 @@ import { type GameRow, type GameStore, rowToGame } from "./games.ts";
 import { ApiError, bad, body, type Fields, gameParam, idParam, notFound, oneLine, textField } from "./http.ts";
 
 const MAX_GAMES = 500;
+const MAX_ORDERS = 10;
 /** Per user and collection, so one person cannot bury its owner in proposals. */
 const MAX_PENDING = 10;
 
 type CollectionRow = Omit<Collection, "mine" | "canEdit" | "following" | "covers"> & { user_id: number; following: number };
 type ProposalRow = { id: number; user_id: number; author: string; changes: string; note: string; status: Proposal["status"]; created_at: number };
 
+const tooManyOrders = () => bad(`Una colección admite hasta ${MAX_ORDERS} órdenes`, `A collection can have up to ${MAX_ORDERS} orders`);
+const orderTaken = () => new ApiError(409, "La colección ya tiene un orden con ese nombre", "The collection already has an order with that name");
 const taken = () => new ApiError(409, "Ya hay una colección de ese autor con ese nombre", "Its author already has a collection with that name");
 
 export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameStore, requireGame: (id: number) => Promise<Game>) {
@@ -22,8 +25,10 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
       .prepare(
         `SELECT c.id, c.user_id, c.name, c.description, u.username AS owner,
            EXISTS (SELECT 1 FROM collection_follows f WHERE f.collection_id = c.id AND f.user_id = :viewer) AS following,
-           count(cg.game_id) AS games,
-           count(CASE WHEN l.status IN ('played', 'platinum') THEN 1 END) AS done,
+           count(CASE WHEN cg.secondary = 0 THEN 1 END) AS games,
+           count(CASE WHEN cg.secondary = 0 AND l.status IN ('played', 'platinum') THEN 1 END) AS done,
+           count(CASE WHEN cg.secondary = 1 THEN 1 END) AS extras,
+           count(CASE WHEN cg.secondary = 1 AND l.status IN ('played', 'platinum') THEN 1 END) AS extrasDone,
            (SELECT count(*) FROM proposals p WHERE p.collection_id = c.id AND p.status = 'pending'
               AND (c.user_id = :viewer OR :admin)) AS pending
          FROM collections c JOIN users u ON u.id = c.user_id
@@ -35,7 +40,7 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
       .all({ viewer: viewer.id, admin: Number(viewer.admin), id: id ?? null }) as unknown as CollectionRow[];
     const covers = db.prepare(
       `SELECT g.cover FROM collection_games cg JOIN games g ON g.id = cg.game_id
-       WHERE cg.collection_id = ? AND g.cover IS NOT NULL ORDER BY cg.position LIMIT 4`,
+       WHERE cg.collection_id = ? AND g.cover IS NOT NULL ORDER BY cg.secondary, cg.position LIMIT 4`,
     );
     return rows.map(({ user_id, following, ...r }) => ({
       ...r,
@@ -63,6 +68,17 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
   const gameIds = (collectionId: number) =>
     (db.prepare("SELECT game_id FROM collection_games WHERE collection_id = ? ORDER BY position").all(collectionId) as { game_id: number }[]).map((r) => r.game_id);
 
+  const secondaryIds = (collectionId: number) =>
+    new Set((db.prepare("SELECT game_id FROM collection_games WHERE collection_id = ? AND secondary = 1").all(collectionId) as { game_id: number }[]).map((r) => r.game_id));
+
+  const orders = (collectionId: number): CollectionOrder[] => {
+    const games = db.prepare("SELECT game_id FROM order_games WHERE order_id = ? ORDER BY position");
+    return (db.prepare("SELECT id, name FROM collection_orders WHERE collection_id = ? ORDER BY id").all(collectionId) as { id: number; name: string }[]).map((o) => ({
+      ...o,
+      games: (games.all(o.id) as { game_id: number }[]).map((r) => r.game_id),
+    }));
+  };
+
   const nameField = (value: unknown) => {
     const name = oneLine(value);
     if (!name || name.length > 80) throw bad("El nombre de la colección debe tener entre 1 y 80 caracteres", "Collection names must have 1 to 80 characters");
@@ -75,6 +91,42 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
       throw bad("Lista de juegos no válida", "Invalid list of games");
     }
     return [...new Set(ids as number[])];
+  };
+
+  /** `after` holds the games the collection will have. */
+  const ordersFields = (input: unknown, current: CollectionOrder[], after: number[]): OrderChange[] => {
+    const list = input ?? [];
+    if (!Array.isArray(list) || list.length > 2 * MAX_ORDERS || !list.every((o) => o && typeof o === "object")) {
+      throw bad("Órdenes no válidos", "Invalid orders");
+    }
+    const changes: OrderChange[] = [];
+    const names = new Map<number | symbol, string>(current.map((o) => [o.id, o.name.toLowerCase()]));
+    for (const entry of list as Fields[]) {
+      const old = current.find((o) => o.id === entry.id);
+      if (entry.id !== undefined && !old) throw notFound("Ese orden ya no existe", "That order no longer exists");
+      if (old && entry.delete === true) {
+        names.delete(old.id);
+        changes.push({ id: old.id, delete: true });
+        continue;
+      }
+      const change: OrderChange = old ? { id: old.id } : {};
+      if ("name" in entry || !old) {
+        const name = oneLine(entry.name);
+        if (!name || name.length > 60) throw bad("El nombre del orden debe tener entre 1 y 60 caracteres", "Order names must have 1 to 60 characters");
+        if (name !== old?.name) change.name = name;
+      }
+      if ("games" in entry || !old) {
+        const games = idsField(entry.games).filter((id) => after.includes(id));
+        if (!games.length) throw bad("Un orden necesita al menos un juego de la colección", "An order needs at least one of the collection's games");
+        if (games.join() !== old?.games.join()) change.games = games;
+      }
+      if (change.name === undefined && !change.games) continue;
+      if (change.name !== undefined) names.set(old?.id ?? Symbol(), change.name.toLowerCase());
+      changes.push(change);
+    }
+    if (names.size > MAX_ORDERS) throw tooManyOrders();
+    if (new Set(names.values()).size < names.size) throw orderTaken();
+    return changes;
   };
 
   /** Checks a CollectionChanges and drops whatever would change nothing. */
@@ -98,6 +150,13 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
     const order = idsField(input.order);
     const after = [...current.filter((id) => !remove.includes(id)), ...add];
     if (order.length && reorder(after, order).join() !== after.join()) changes.order = order;
+    const extras = collection ? secondaryIds(collection.id) : new Set<number>();
+    const secondary = idsField(input.secondary).filter((id) => after.includes(id) && !extras.has(id));
+    const main = idsField(input.main).filter((id) => after.includes(id) && extras.has(id));
+    if (secondary.length) changes.secondary = secondary;
+    if (main.length) changes.main = main;
+    const orderChanges = ordersFields(input.orders, collection ? orders(collection.id) : [], after);
+    if (orderChanges.length) changes.orders = orderChanges;
     return changes;
   };
 
@@ -115,9 +174,44 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
     ids.push(...(changes.add ?? []).filter((id) => !ids.includes(id) && exists.get(id)));
     if (ids.length > MAX_GAMES) throw bad(`Una colección admite hasta ${MAX_GAMES} juegos`, `A collection can have up to ${MAX_GAMES} games`);
     if (changes.order) ids = reorder(ids, changes.order);
+    const extras = secondaryIds(collectionId);
+    for (const id of changes.secondary ?? []) extras.add(id);
+    for (const id of changes.main ?? []) extras.delete(id);
     db.prepare("DELETE FROM collection_games WHERE collection_id = ?").run(collectionId);
-    const insert = db.prepare("INSERT INTO collection_games (collection_id, game_id, position) VALUES (?, ?, ?)");
-    ids.forEach((id, i) => insert.run(collectionId, id, i + 1));
+    const insert = db.prepare("INSERT INTO collection_games (collection_id, game_id, position, secondary) VALUES (?, ?, ?, ?)");
+    ids.forEach((id, i) => insert.run(collectionId, id, i + 1, Number(extras.has(id))));
+    applyOrders(collectionId, changes.orders ?? [], ids);
+  };
+
+  const applyOrders = (collectionId: number, changes: OrderChange[], ids: number[]) => {
+    const insert = db.prepare("INSERT INTO order_games (order_id, game_id, position) VALUES (?, ?, ?)");
+    for (const change of changes) {
+      let id = change.id;
+      if (id !== undefined && change.delete) {
+        db.prepare("DELETE FROM collection_orders WHERE id = ? AND collection_id = ?").run(id, collectionId);
+        continue;
+      }
+      if (id === undefined) {
+        const row = db.prepare("INSERT INTO collection_orders (collection_id, name) VALUES (?, ?) ON CONFLICT DO NOTHING RETURNING id").get(collectionId, change.name!) as { id: number } | undefined;
+        if (!row) throw orderTaken();
+        id = row.id;
+      } else {
+        // It may have been deleted since it was proposed.
+        if (!db.prepare("SELECT 1 FROM collection_orders WHERE id = ? AND collection_id = ?").get(id, collectionId)) continue;
+        if (change.name !== undefined && !db.prepare("UPDATE OR IGNORE collection_orders SET name = ? WHERE id = ?").run(change.name, id).changes) throw orderTaken();
+      }
+      if (change.games) {
+        db.prepare("DELETE FROM order_games WHERE order_id = ?").run(id);
+        change.games.filter((game) => ids.includes(game)).forEach((game, i) => insert.run(id, game, i + 1));
+      }
+    }
+    // Games that left the collection leave its orders, and an order without games goes with them.
+    db.prepare(
+      `DELETE FROM order_games WHERE order_id IN (SELECT id FROM collection_orders WHERE collection_id = :id)
+       AND game_id NOT IN (SELECT game_id FROM collection_games WHERE collection_id = :id)`,
+    ).run({ id: collectionId });
+    db.prepare("DELETE FROM collection_orders WHERE collection_id = ? AND id NOT IN (SELECT order_id FROM order_games)").run(collectionId);
+    if (orders(collectionId).length > MAX_ORDERS) throw tooManyOrders();
   };
 
   const proposals = (viewer: Env["Variables"]["user"], collection: Collection): Proposal[] => {
@@ -130,7 +224,8 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
     const game = db.prepare("SELECT * FROM games WHERE id = ?");
     return rows.map((r) => {
       const changes = JSON.parse(r.changes) as CollectionChanges;
-      const ids = new Set([...(changes.add ?? []), ...(changes.remove ?? []), ...(changes.order ?? [])]);
+      const { add = [], remove = [], order = [], secondary = [], main = [] } = changes;
+      const ids = new Set([...add, ...remove, ...order, ...secondary, ...main, ...(changes.orders ?? []).flatMap((o) => o.games ?? [])]);
       return {
         id: r.id,
         author: r.author,
@@ -154,21 +249,22 @@ export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameSt
     const user = c.get("user");
     const rows = db
       .prepare(
-        `SELECT g.*, l.status FROM collection_games cg JOIN games g ON g.id = cg.game_id
+        `SELECT g.*, l.status, cg.secondary FROM collection_games cg JOIN games g ON g.id = cg.game_id
          LEFT JOIN library l ON l.user_id = ? AND l.game_id = g.id
          WHERE cg.collection_id = ? ORDER BY cg.position`,
       )
-      .all(user.id, collection.id) as unknown as (GameRow & { status: Status | null })[];
+      .all(user.id, collection.id) as unknown as (GameRow & { status: Status | null; secondary: number })[];
     return c.json({
       ...collection,
-      items: rows.map((r) => ({ ...rowToGame(r), status: r.status })),
+      items: rows.map((r) => ({ ...rowToGame(r), status: r.status, secondary: r.secondary === 1 })),
+      orders: orders(collection.id),
       proposals: proposals(user, collection),
     } satisfies CollectionDetail);
   });
 
   app.post("/api/collections", async (c) => {
-    const { name, description, add, order } = await body(c);
-    const changes = await changesFields({ name, description, add, order });
+    const { name, description, add, order, secondary, orders } = await body(c);
+    const changes = await changesFields({ name, description, add, order, secondary, orders });
     const user = c.get("user");
     const id = transaction(db, () => {
       const row = db

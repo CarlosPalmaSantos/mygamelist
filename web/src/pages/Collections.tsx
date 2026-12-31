@@ -33,7 +33,7 @@ export function CollectionsPage() {
                   key={c.id}
                   folder={c}
                   to={`/collections/${c.id}`}
-                  detail={[c.pending > 0 && t.pendingCount(c.pending), c.following && t.following, t.progress(c.done, c.games), c.mine ? t.yours : t.by(c.owner)].filter(Boolean).join(" · ")}
+                  detail={[c.pending > 0 && t.pendingCount(c.pending), c.following && t.following, c.games > 0 && t.progress(c.done, c.games), c.extras > 0 && t.extraProgress(c.extrasDone, c.extras), c.mine ? t.yours : t.by(c.owner)].filter(Boolean).join(" · ")}
                   icon={<CollectionsBookmarkIcon fontSize="large" />}
                 />
               ))}

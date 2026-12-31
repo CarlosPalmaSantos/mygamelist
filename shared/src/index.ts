@@ -140,6 +140,9 @@ export interface Collection extends Folder {
   /** True for its maker and for administrators; everyone else proposes changes. */
   canEdit: boolean;
   following: boolean;
+  /** Secondary games, and how many of them the viewer has finished. `games` and `done` count the main ones. */
+  extras: number;
+  extrasDone: number;
   /** Proposals waiting for the viewer's decision; 0 unless they can edit. */
   pending: number;
 }
@@ -152,6 +155,30 @@ export interface CollectionChanges {
   remove?: number[];
   /** Wanted order; games left out keep their place after these. */
   order?: number[];
+  /** Games that become secondary, and secondary ones that become main. New games are main unless listed. */
+  secondary?: number[];
+  main?: number[];
+  orders?: OrderChange[];
+}
+
+/** Without an id it is a new order, which needs a name and games. */
+export interface OrderChange {
+  id?: number;
+  name?: string;
+  /** All of its games, in the order to play them. */
+  games?: number[];
+  delete?: boolean;
+}
+
+/** A way to play through a collection, with the games it picks. */
+export interface CollectionOrder {
+  id: number;
+  name: string;
+  games: number[];
+}
+
+export interface CollectionItem extends GameWithStatus {
+  secondary: boolean;
 }
 
 export interface Proposal {
@@ -159,16 +186,17 @@ export interface Proposal {
   author: string;
   mine: boolean;
   changes: CollectionChanges;
-  /** The games the changes add or remove, and those of the new order. */
+  /** Every game the changes mention. */
   games: Game[];
   note: string;
   status: "pending" | "accepted" | "rejected";
   createdAt: number;
 }
 
-/** Games come in the order the collection gives them. */
+/** `items` holds every game in the collection's own order. */
 export interface CollectionDetail extends Collection {
-  items: GameWithStatus[];
+  items: CollectionItem[];
+  orders: CollectionOrder[];
   /** Pending ones for those who can edit, plus the viewer's own whatever happened to them. Newest first. */
   proposals: Proposal[];
 }

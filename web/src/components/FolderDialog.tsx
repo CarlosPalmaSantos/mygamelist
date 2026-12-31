@@ -11,6 +11,7 @@ import { api } from "../api.ts";
 import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { useDiscardGuard } from "./useDiscardGuard.tsx";
 
 interface Props {
   /** null to make a new one. */
@@ -25,16 +26,19 @@ export function FolderDialog({ folder, onClose, onSaved, onDeleted }: Props) {
   const [name, setName] = useState(folder?.name ?? "");
   const [description, setDescription] = useState(folder?.description ?? "");
   const [deleting, setDeleting] = useState(false);
+  const guard = useDiscardGuard(name !== (folder?.name ?? "") || description !== (folder?.description ?? ""), onClose);
   const save = useAction(api.saveFolder, (saved) => {
+    guard.done();
     onClose();
     onSaved?.(saved);
   });
   const remove = useAction(api.deleteFolder, () => {
+    guard.done();
     onClose();
     onDeleted?.();
   });
   return (
-    <Dialog open onClose={onClose} fullWidth maxWidth="xs">
+    <Dialog open onClose={guard.close} fullWidth maxWidth="xs">
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -50,10 +54,11 @@ export function FolderDialog({ folder, onClose, onSaved, onDeleted }: Props) {
         </DialogContent>
         <DialogActions sx={{ p: 2 }}>
           {folder && <Button color="error" disabled={remove.busy} onClick={() => setDeleting(true)} sx={{ mr: "auto" }}>{t.delete}</Button>}
-          <Button onClick={onClose}>{t.cancel}</Button>
+          <Button onClick={guard.close}>{t.cancel}</Button>
           <Button type="submit" variant="contained" disabled={!name.trim() || save.busy}>{t.save}</Button>
         </DialogActions>
       </form>
+      {guard.dialog}
       {folder && (
         <ConfirmDialog
           open={deleting}
