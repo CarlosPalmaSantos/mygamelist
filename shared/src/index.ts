@@ -43,6 +43,8 @@ export function pickLang(wanted: readonly string[], fallback: Lang): Lang {
 export interface User {
   id: number;
   username: string;
+  /** Can change any collection and name other administrators. */
+  admin: boolean;
 }
 
 export interface AuthResponse {
@@ -106,17 +108,15 @@ export interface LibraryEntry {
   tags: Tag[];
 }
 
-/** A folder of games. Public folders are the collections every user of the server can browse. */
+export type GameWithStatus = Game & { status: Status | null };
+
+/** A user's own private way to organise the games of their list. */
 export interface Folder {
   id: number;
   name: string;
   description: string;
-  public: boolean;
-  /** Username of who made it; only they can change it. */
-  owner: string;
-  mine: boolean;
   games: number;
-  /** How many of them the viewer has played or platinumed. */
+  /** How many of them have been played or platinumed. */
   done: number;
   /** Up to four covers, to draw the folder with. */
   covers: string[];
@@ -125,12 +125,52 @@ export interface Folder {
 export interface FolderInput {
   name?: string;
   description?: string;
-  public?: boolean;
 }
 
 /** Games come by release date, undated ones last. */
 export interface FolderDetail extends Folder {
-  items: (Game & { status: Status | null })[];
+  items: GameWithStatus[];
+}
+
+/** Related games, such as a saga, that every user of the server sees. */
+export interface Collection extends Folder {
+  /** Username of who made it. */
+  owner: string;
+  mine: boolean;
+  /** True for its maker and for administrators; everyone else proposes changes. */
+  canEdit: boolean;
+  following: boolean;
+  /** Proposals waiting for the viewer's decision; 0 unless they can edit. */
+  pending: number;
+}
+
+/** What to do to a collection, whether applied at once or proposed. Ids are game ids. */
+export interface CollectionChanges {
+  name?: string;
+  description?: string;
+  add?: number[];
+  remove?: number[];
+  /** Wanted order; games left out keep their place after these. */
+  order?: number[];
+}
+
+export interface Proposal {
+  id: number;
+  author: string;
+  mine: boolean;
+  changes: CollectionChanges;
+  /** The games the changes add or remove, and those of the new order. */
+  games: Game[];
+  note: string;
+  status: "pending" | "accepted" | "rejected";
+  createdAt: number;
+}
+
+/** Games come in the order the collection gives them. */
+export interface CollectionDetail extends Collection {
+  items: GameWithStatus[];
+  /** Pending ones for those who can edit, plus the viewer's own whatever happened to them. Newest first. */
+  proposals: Proposal[];
 }
 
 export interface GameDetail {
@@ -145,10 +185,11 @@ export interface GameDetail {
   availableTags: Tag[];
   /** The user's own folders that contain this game. */
   folderIds: number[];
+  collections: { id: number; name: string }[];
 }
 
 export interface SearchResult {
   /** "local" when IGDB is unavailable and only synced games were searched. */
   source: "igdb" | "local";
-  games: (Game & { status: Status | null })[];
+  games: GameWithStatus[];
 }

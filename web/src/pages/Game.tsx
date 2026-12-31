@@ -1,5 +1,6 @@
 import AddIcon from "@mui/icons-material/Add";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import CollectionsBookmarkIcon from "@mui/icons-material/CollectionsBookmark";
 import EditIcon from "@mui/icons-material/Edit";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
@@ -11,7 +12,7 @@ import Typography from "@mui/material/Typography";
 import { type GameDetail, type Playthrough, STATUSES } from "@mygamelist/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useLocation, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { api } from "../api.ts";
 import { GameDialog } from "../components/GameDialog.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
@@ -102,7 +103,16 @@ function Detail({ detail }: { detail: GameDetail }) {
         </Box>
 
         {/* Servers older than folders do not say which ones have the game. */}
-        {detail.folderIds && <GameFolders gameId={game.id} folderIds={detail.folderIds} />}
+        {detail.folderIds && <GameFolders gameId={game.id} folderIds={detail.folderIds} listed={status !== null} />}
+
+        {detail.collections && detail.collections.length > 0 && (
+          <Box>
+            <Typography variant="h6" component="h2" sx={{ mb: 1.5 }}>{t.collections}</Typography>
+            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+              {detail.collections.map((c) => <Chip key={c.id} icon={<CollectionsBookmarkIcon />} label={c.name} component={Link} to={`/collections/${c.id}`} clickable />)}
+            </Box>
+          </Box>
+        )}
 
         {game.summary && <Summary text={game.summary} />}
 

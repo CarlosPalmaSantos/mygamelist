@@ -1,5 +1,8 @@
 import type {
   AuthResponse,
+  Collection,
+  CollectionChanges,
+  CollectionDetail,
   Folder,
   FolderDetail,
   FolderInput,
@@ -121,13 +124,26 @@ export const api = {
   deletePlaythrough: (id: number) => request<void>("DELETE", `/playthroughs/${id}`),
 
   folders: () => request<Folder[]>("GET", "/folders"),
-  collections: () => request<Folder[]>("GET", "/collections"),
   folder: (id: number) => request<FolderDetail>("GET", `/folders/${id}`),
   saveFolder: (id: number | null, input: FolderInput) =>
     id === null ? request<Folder>("POST", "/folders", input) : request<Folder>("PATCH", `/folders/${id}`, input),
   deleteFolder: (id: number) => request<void>("DELETE", `/folders/${id}`),
   setInFolder: (folderId: number, gameId: number, inside: boolean) =>
     request<void>(inside ? "PUT" : "DELETE", `/folders/${folderId}/games/${gameId}`),
+
+  collections: () => request<Collection[]>("GET", "/collections"),
+  collection: (id: number) => request<CollectionDetail>("GET", `/collections/${id}`),
+  saveCollection: (id: number | null, changes: CollectionChanges) =>
+    id === null ? request<Collection>("POST", "/collections", changes) : request<Collection>("PATCH", `/collections/${id}`, changes),
+  deleteCollection: (id: number) => request<void>("DELETE", `/collections/${id}`),
+  follow: (id: number, follow: boolean) => request<void>(follow ? "PUT" : "DELETE", `/collections/${id}/follow`),
+  propose: (id: number, changes: CollectionChanges, note: string) => request<void>("POST", `/collections/${id}/proposals`, { ...changes, note }),
+  decide: (id: number, proposal: number, accept: boolean) => request<void>("POST", `/collections/${id}/proposals/${proposal}/${accept ? "accept" : "reject"}`),
+  withdraw: (id: number, proposal: number) => request<void>("DELETE", `/collections/${id}/proposals/${proposal}`),
+
+  me: () => request<User>("GET", "/me"),
+  users: () => request<User[]>("GET", "/users"),
+  setAdmin: (id: number, admin: boolean) => request<void>("PATCH", `/users/${id}`, { admin }),
 
   tags: () => request<Tag[]>("GET", "/tags"),
   addTag: (name: string, gameId: number | null) => request<Tag>("POST", "/tags", { name, gameId }),

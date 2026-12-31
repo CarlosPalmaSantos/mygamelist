@@ -86,12 +86,13 @@ export class GameStore {
         `DELETE FROM games WHERE synced_at < ? AND id > 0
          AND id NOT IN (SELECT game_id FROM library)
          AND id NOT IN (SELECT game_id FROM folder_games)
+         AND id NOT IN (SELECT game_id FROM collection_games)
          AND id NOT IN (SELECT game_id FROM tags WHERE game_id IS NOT NULL)`,
       )
       .run(now - FORGET_AFTER);
     if (!this.#igdb.configured) return 0;
     const stale = this.#db
-      .prepare("SELECT id FROM games WHERE synced_at < ? AND id > 0 AND id IN (SELECT game_id FROM library UNION SELECT game_id FROM folder_games)")
+      .prepare("SELECT id FROM games WHERE synced_at < ? AND id > 0 AND id IN (SELECT game_id FROM library UNION SELECT game_id FROM folder_games UNION SELECT game_id FROM collection_games)")
       .all(now - REFRESH_AFTER) as { id: number }[];
     let updated = 0;
     for (let i = 0; i < stale.length; i += MAX_BATCH) {
@@ -149,12 +150,13 @@ export class GameStore {
         .prepare(
           `SELECT 1 FROM library WHERE game_id = ? AND user_id <> ?
            UNION ALL SELECT 1 FROM tags WHERE game_id = ? AND user_id <> ?
-           UNION ALL SELECT 1 FROM folder_games fg JOIN folders f ON f.id = fg.folder_id WHERE fg.game_id = ? AND f.user_id <> ?`,
+           UNION ALL SELECT 1 FROM folder_games fg JOIN folders f ON f.id = fg.folder_id WHERE fg.game_id = ? AND f.user_id <> ?
+           UNION ALL SELECT 1 FROM collection_games cg JOIN collections c ON c.id = cg.collection_id WHERE cg.game_id = ? AND c.user_id <> ?`,
         )
-        .get(game.id, userId, game.id, userId, game.id, userId);
+        .get(game.id, userId, game.id, userId, game.id, userId, game.id, userId);
       if (others) return false;
       this.#dropCover(game);
-      for (const sql of ["DELETE FROM folder_games WHERE game_id = ?", "DELETE FROM library WHERE game_id = ?", "DELETE FROM tags WHERE game_id = ?", "DELETE FROM games WHERE id = ?"]) {
+      for (const sql of ["DELETE FROM folder_games WHERE game_id = ?", "DELETE FROM collection_games WHERE game_id = ?", "DELETE FROM library WHERE game_id = ?", "DELETE FROM tags WHERE game_id = ?", "DELETE FROM games WHERE id = ?"]) {
         this.#db.prepare(sql).run(game.id);
       }
       return true;

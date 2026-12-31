@@ -1,0 +1,252 @@
+import type { DatabaseSync } from "node:sqlite";
+import type { Collection, CollectionChanges, CollectionDetail, Game, Proposal, Status } from "@mygamelist/shared";
+import type { Context, Hono } from "hono";
+import type { Env } from "./app.ts";
+import { transaction } from "./db.ts";
+import { type GameRow, type GameStore, rowToGame } from "./games.ts";
+import { ApiError, bad, body, type Fields, gameParam, idParam, notFound, oneLine, textField } from "./http.ts";
+
+const MAX_GAMES = 500;
+/** Per user and collection, so one person cannot bury its owner in proposals. */
+const MAX_PENDING = 10;
+
+type CollectionRow = Omit<Collection, "mine" | "canEdit" | "following" | "covers"> & { user_id: number; following: number };
+type ProposalRow = { id: number; user_id: number; author: string; changes: string; note: string; status: Proposal["status"]; created_at: number };
+
+const taken = () => new ApiError(409, "Ya hay una colección de ese autor con ese nombre", "Its author already has a collection with that name");
+
+export function collectionRoutes(app: Hono<Env>, db: DatabaseSync, store: GameStore, requireGame: (id: number) => Promise<Game>) {
+  /** Collections as `viewer` sees them, the followed ones first. */
+  const list = (viewer: Env["Variables"]["user"], id?: number): Collection[] => {
+    const rows = db
+      .prepare(
+        `SELECT c.id, c.user_id, c.name, c.description, u.username AS owner,
+           EXISTS (SELECT 1 FROM collection_follows f WHERE f.collection_id = c.id AND f.user_id = :viewer) AS following,
+           count(cg.game_id) AS games,
+           count(CASE WHEN l.status IN ('played', 'platinum') THEN 1 END) AS done,
+           (SELECT count(*) FROM proposals p WHERE p.collection_id = c.id AND p.status = 'pending'
+              AND (c.user_id = :viewer OR :admin)) AS pending
+         FROM collections c JOIN users u ON u.id = c.user_id
+         LEFT JOIN collection_games cg ON cg.collection_id = c.id
+         LEFT JOIN library l ON l.user_id = :viewer AND l.game_id = cg.game_id
+         WHERE :id IS NULL OR c.id = :id
+         GROUP BY c.id ORDER BY following DESC, c.name, u.username`,
+      )
+      .all({ viewer: viewer.id, admin: Number(viewer.admin), id: id ?? null }) as unknown as CollectionRow[];
+    const covers = db.prepare(
+      `SELECT g.cover FROM collection_games cg JOIN games g ON g.id = cg.game_id
+       WHERE cg.collection_id = ? AND g.cover IS NOT NULL ORDER BY cg.position LIMIT 4`,
+    );
+    return rows.map(({ user_id, following, ...r }) => ({
+      ...r,
+      mine: user_id === viewer.id,
+      canEdit: user_id === viewer.id || viewer.admin,
+      following: following === 1,
+      covers: (covers.all(r.id) as { cover: string }[]).map((g) => g.cover),
+    }));
+  };
+
+  const one = (c: Context<Env>): Collection => {
+    const [collection] = list(c.get("user"), idParam(c));
+    if (!collection) throw notFound("Colección no encontrada", "Collection not found");
+    return collection;
+  };
+
+  const requireEditable = (c: Context<Env>): Collection => {
+    const collection = one(c);
+    if (!collection.canEdit) {
+      throw new ApiError(403, "Solo su autor o un administrador pueden cambiarla; puedes proponer el cambio", "Only its author or an administrator can change it; you can propose the change");
+    }
+    return collection;
+  };
+
+  const gameIds = (collectionId: number) =>
+    (db.prepare("SELECT game_id FROM collection_games WHERE collection_id = ? ORDER BY position").all(collectionId) as { game_id: number }[]).map((r) => r.game_id);
+
+  const nameField = (value: unknown) => {
+    const name = oneLine(value);
+    if (!name || name.length > 80) throw bad("El nombre de la colección debe tener entre 1 y 80 caracteres", "Collection names must have 1 to 80 characters");
+    return name;
+  };
+
+  const idsField = (value: unknown): number[] => {
+    const ids = value ?? [];
+    if (!Array.isArray(ids) || ids.length > MAX_GAMES || !ids.every((x) => Number.isSafeInteger(x) && x !== 0)) {
+      throw bad("Lista de juegos no válida", "Invalid list of games");
+    }
+    return [...new Set(ids as number[])];
+  };
+
+  /** Checks a CollectionChanges and drops whatever would change nothing. */
+  const changesFields = async (input: Fields, collection?: Collection): Promise<CollectionChanges> => {
+    const changes: CollectionChanges = {};
+    const current = collection ? gameIds(collection.id) : [];
+    if ("name" in input || !collection) {
+      const name = nameField(input.name);
+      if (name !== collection?.name) changes.name = name;
+    }
+    if ("description" in input) {
+      const description = textField(input.description, ["La descripción", "The description"], 2000);
+      if (description !== (collection?.description ?? "")) changes.description = description;
+    }
+    const add = idsField(input.add).filter((id) => !current.includes(id));
+    for (const id of add) await requireGame(id);
+    const remove = idsField(input.remove).filter((id) => current.includes(id));
+    if (current.length + add.length - remove.length > MAX_GAMES) throw bad(`Una colección admite hasta ${MAX_GAMES} juegos`, `A collection can have up to ${MAX_GAMES} games`);
+    if (add.length) changes.add = add;
+    if (remove.length) changes.remove = remove;
+    const order = idsField(input.order);
+    const after = [...current.filter((id) => !remove.includes(id)), ...add];
+    if (order.length && reorder(after, order).join() !== after.join()) changes.order = order;
+    return changes;
+  };
+
+  const reorder = (ids: number[], order: number[]) => {
+    const first = order.filter((id) => ids.includes(id));
+    return [...first, ...ids.filter((id) => !first.includes(id))];
+  };
+
+  /** Applies changes that passed changesFields, maybe long ago: games may have come or gone since. */
+  const apply = (collectionId: number, changes: CollectionChanges) => {
+    const set = db.prepare("UPDATE OR IGNORE collections SET name = ifnull(?, name), description = ifnull(?, description), updated_at = ? WHERE id = ?");
+    if (!set.run(changes.name ?? null, changes.description ?? null, Date.now(), collectionId).changes) throw taken();
+    let ids = gameIds(collectionId).filter((id) => !changes.remove?.includes(id));
+    const exists = db.prepare("SELECT 1 FROM games WHERE id = ?");
+    ids.push(...(changes.add ?? []).filter((id) => !ids.includes(id) && exists.get(id)));
+    if (ids.length > MAX_GAMES) throw bad(`Una colección admite hasta ${MAX_GAMES} juegos`, `A collection can have up to ${MAX_GAMES} games`);
+    if (changes.order) ids = reorder(ids, changes.order);
+    db.prepare("DELETE FROM collection_games WHERE collection_id = ?").run(collectionId);
+    const insert = db.prepare("INSERT INTO collection_games (collection_id, game_id, position) VALUES (?, ?, ?)");
+    ids.forEach((id, i) => insert.run(collectionId, id, i + 1));
+  };
+
+  const proposals = (viewer: Env["Variables"]["user"], collection: Collection): Proposal[] => {
+    const rows = db
+      .prepare(
+        `SELECT p.*, u.username AS author FROM proposals p JOIN users u ON u.id = p.user_id
+         WHERE p.collection_id = ? AND (p.user_id = ? OR (p.status = 'pending' AND ?)) ORDER BY p.id DESC`,
+      )
+      .all(collection.id, viewer.id, Number(collection.canEdit)) as unknown as ProposalRow[];
+    const game = db.prepare("SELECT * FROM games WHERE id = ?");
+    return rows.map((r) => {
+      const changes = JSON.parse(r.changes) as CollectionChanges;
+      const ids = new Set([...(changes.add ?? []), ...(changes.remove ?? []), ...(changes.order ?? [])]);
+      return {
+        id: r.id,
+        author: r.author,
+        mine: r.user_id === viewer.id,
+        changes,
+        games: [...ids].flatMap((id) => {
+          const row = game.get(id) as unknown as GameRow | undefined;
+          return row ? [rowToGame(row)] : [];
+        }),
+        note: r.note,
+        status: r.status,
+        createdAt: r.created_at,
+      };
+    });
+  };
+
+  app.get("/api/collections", (c) => c.json(list(c.get("user"))));
+
+  app.get("/api/collections/:id", (c) => {
+    const collection = one(c);
+    const user = c.get("user");
+    const rows = db
+      .prepare(
+        `SELECT g.*, l.status FROM collection_games cg JOIN games g ON g.id = cg.game_id
+         LEFT JOIN library l ON l.user_id = ? AND l.game_id = g.id
+         WHERE cg.collection_id = ? ORDER BY cg.position`,
+      )
+      .all(user.id, collection.id) as unknown as (GameRow & { status: Status | null })[];
+    return c.json({
+      ...collection,
+      items: rows.map((r) => ({ ...rowToGame(r), status: r.status })),
+      proposals: proposals(user, collection),
+    } satisfies CollectionDetail);
+  });
+
+  app.post("/api/collections", async (c) => {
+    const { name, description, add, order } = await body(c);
+    const changes = await changesFields({ name, description, add, order });
+    const user = c.get("user");
+    const id = transaction(db, () => {
+      const row = db
+        .prepare("INSERT INTO collections (user_id, name, description, updated_at) VALUES (?, ?, '', ?) ON CONFLICT DO NOTHING RETURNING id")
+        .get(user.id, changes.name!, Date.now()) as { id: number } | undefined;
+      if (!row) throw taken();
+      apply(row.id, changes);
+      return row.id;
+    });
+    return c.json(list(user, id)[0]!, 201);
+  });
+
+  app.patch("/api/collections/:id", async (c) => {
+    const input = await body(c);
+    const collection = requireEditable(c);
+    const changes = await changesFields(input, collection);
+    transaction(db, () => apply(collection.id, changes));
+    return c.json(list(c.get("user"), collection.id)[0]!);
+  });
+
+  app.delete("/api/collections/:id", (c) => {
+    db.prepare("DELETE FROM collections WHERE id = ?").run(requireEditable(c).id);
+    return c.body(null, 204);
+  });
+
+  app.put("/api/collections/:id/follow", (c) => {
+    db.prepare("INSERT INTO collection_follows (user_id, collection_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(c.get("user").id, one(c).id);
+    return c.body(null, 204);
+  });
+
+  app.delete("/api/collections/:id/follow", (c) => {
+    db.prepare("DELETE FROM collection_follows WHERE user_id = ? AND collection_id = ?").run(c.get("user").id, one(c).id);
+    return c.body(null, 204);
+  });
+
+  app.post("/api/collections/:id/proposals", async (c) => {
+    const input = await body(c);
+    const collection = one(c);
+    const userId = c.get("user").id;
+    const changes = await changesFields(input, collection);
+    if (!Object.keys(changes).length) throw bad("La propuesta no cambia nada", "The proposal changes nothing");
+    const note = textField(input.note, ["El comentario", "The comment"], 500);
+    const { n } = db.prepare("SELECT count(*) AS n FROM proposals WHERE collection_id = ? AND user_id = ? AND status = 'pending'").get(collection.id, userId) as { n: number };
+    if (n >= MAX_PENDING) throw new ApiError(409, "Ya tienes demasiadas propuestas pendientes en esta colección", "You already have too many pending proposals for this collection");
+    db.prepare("INSERT INTO proposals (collection_id, user_id, changes, note, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)").run(
+      collection.id,
+      userId,
+      JSON.stringify(changes),
+      note,
+      Date.now(),
+    );
+    return c.body(null, 204);
+  });
+
+  const proposal = (c: Context<Env>, collection: Collection): ProposalRow => {
+    const row = db.prepare("SELECT * FROM proposals WHERE id = ? AND collection_id = ?").get(gameParam(c, "proposal"), collection.id) as unknown as ProposalRow | undefined;
+    if (!row) throw notFound("Propuesta no encontrada", "Proposal not found");
+    return row;
+  };
+
+  const resolve = (accept: boolean) => (c: Context<Env>) => {
+    const collection = requireEditable(c);
+    const row = proposal(c, collection);
+    if (row.status !== "pending") throw new ApiError(409, "Esa propuesta ya está resuelta", "That proposal was already decided");
+    transaction(db, () => {
+      if (accept) apply(collection.id, JSON.parse(row.changes));
+      db.prepare("UPDATE proposals SET status = ? WHERE id = ?").run(accept ? "accepted" : "rejected", row.id);
+    });
+    return c.body(null, 204);
+  };
+  app.post("/api/collections/:id/proposals/:proposal/accept", resolve(true));
+  app.post("/api/collections/:id/proposals/:proposal/reject", resolve(false));
+
+  /** Its author withdraws a pending proposal, or clears away a decided one. */
+  app.delete("/api/collections/:id/proposals/:proposal", (c) => {
+    const row = proposal(c, one(c));
+    if (row.user_id !== c.get("user").id) throw new ApiError(403, "Solo quien la hizo puede retirarla", "Only the user who made it can withdraw it");
+    db.prepare("DELETE FROM proposals WHERE id = ?").run(row.id);
+    return c.body(null, 204);
+  });
+}

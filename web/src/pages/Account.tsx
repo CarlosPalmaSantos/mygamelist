@@ -2,8 +2,10 @@ import LogoutIcon from "@mui/icons-material/Logout";
 import Avatar from "@mui/material/Avatar";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import FormControlLabel from "@mui/material/FormControlLabel";
 import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
+import Switch from "@mui/material/Switch";
 import TextField from "@mui/material/TextField";
 import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
@@ -13,7 +15,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
 import { api, getSession } from "../api.ts";
 import { LanguagePicker } from "../components/LanguagePicker.tsx";
-import { Page } from "../components/Page.tsx";
+import { Loaded, Page } from "../components/Page.tsx";
 import { useToast } from "../components/Toast.tsx";
 import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
@@ -24,6 +26,8 @@ export function AccountPage() {
   const { mode, setMode } = useColorScheme();
   const version = useQuery({ queryKey: ["version"], queryFn: api.serverVersion });
   const username = session?.user.username ?? "";
+  // Asked every time: an administrator may have changed it since signing in.
+  const me = useQuery({ queryKey: ["me"], queryFn: api.me });
 
   return (
     <Page narrow>
@@ -49,11 +53,35 @@ export function AccountPage() {
           <Setting label={t.language}><LanguagePicker /></Setting>
         </Section>
         <Section title={t.changePassword}><PasswordForm /></Section>
+        {me.data?.admin && <Section title={t.users}><Users me={me.data.id} /></Section>}
         <Button color="error" variant="outlined" startIcon={<LogoutIcon />} onClick={() => api.signOut()} sx={{ alignSelf: "flex-start" }}>
           {t.signOut}
         </Button>
       </Stack>
     </Page>
+  );
+}
+
+function Users({ me }: { me: number }) {
+  const t = useMessages();
+  const users = useQuery({ queryKey: ["users"], queryFn: api.users });
+  const setAdmin = useAction(api.setAdmin);
+  return (
+    <>
+      <Typography variant="body2" color="text.secondary">{t.adminHelp}</Typography>
+      <Loaded query={users}>
+        {(list) =>
+          list.map((user) => (
+            <Setting key={user.id} label={user.id === me ? `${user.username} (${t.you})` : user.username}>
+              <FormControlLabel
+                label={t.admin}
+                control={<Switch checked={user.admin} disabled={setAdmin.busy} onChange={(e) => setAdmin.run(user.id, e.target.checked)} slotProps={{ input: { "aria-label": `${t.admin}: ${user.username}` } }} />}
+              />
+            </Setting>
+          ))
+        }
+      </Loaded>
+    </>
   );
 }
 

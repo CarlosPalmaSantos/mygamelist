@@ -1,11 +1,11 @@
-//! Folders and public collections: the menu that lists them, and the games of an open one.
+//! The user's private folders: the menu that lists them, and the games of an open one.
 
 use std::collections::HashSet;
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use serde_json::json;
 
-use super::{App, Confirm, Msg};
+use super::{App, Confirm, Msg, Open};
 use crate::{
     api::{Folder, Result, Row},
     input::Input,
@@ -16,7 +16,6 @@ use crate::{
 pub struct FolderMenu {
     /// `Some` when putting that game (id and name) in folders.
     pub game: Option<(i64, String)>,
-    /// The user's own first, then other people's collections.
     pub folders: Vec<Folder>,
     /// Ids of the folders that hold the game.
     pub inside: HashSet<i64>,
@@ -46,15 +45,11 @@ impl App {
         let game = menu.game.as_ref().map(|(id, _)| *id);
         self.spawn(move |api| {
             let listing = || {
-                let mut folders = api.folders()?;
                 let inside = match game {
                     Some(id) => api.game(id)?.folder_ids,
-                    None => {
-                        folders.extend(api.collections()?.into_iter().filter(|f| !f.mine));
-                        vec![]
-                    }
+                    None => vec![],
                 };
-                Ok((folders, inside))
+                Ok((api.folders()?, inside))
             };
             Msg::Folders(game, listing())
         });
@@ -69,9 +64,18 @@ impl App {
         self.searching = true;
         self.results = Some(vec![]);
         let id = folder.id;
-        self.folder = Some(folder);
+        self.open = Some(Open::Folder(folder));
         self.sync_selection();
         self.load_folder(id);
+    }
+
+    /// Asks again for the games of whatever is open, after something changed.
+    pub(super) fn reload_open(&self) {
+        match &self.open {
+            Some(Open::Folder(f)) => self.load_folder(f.id),
+            Some(Open::Collection(c)) => self.load_collection(c.collection.id),
+            None => {}
+        }
     }
 
     fn load_folder(&self, id: i64) {
@@ -96,14 +100,14 @@ impl App {
     }
 
     pub(super) fn folder_opened(&mut self, id: i64, opened: Result<(Folder, Vec<Row>)>) {
-        if self.folder.as_ref().is_none_or(|f| f.id != id) {
+        if !matches!(&self.open, Some(Open::Folder(f)) if f.id == id) {
             return;
         }
         self.searching = false;
         match opened {
             Ok((folder, rows)) => {
                 let selected = self.selected().map(|r| r.game.id);
-                self.folder = Some(folder);
+                self.open = Some(Open::Folder(folder));
                 self.results = Some(rows);
                 self.select_game(selected);
             }
@@ -118,9 +122,7 @@ impl App {
             Err(e) => self.error(e),
         }
         self.load_folders();
-        if let Some(folder) = &self.folder {
-            self.load_folder(folder.id);
-        }
+        self.reload_open();
     }
 
     pub(super) fn menu_key(&mut self, key: KeyEvent) {
@@ -162,20 +164,11 @@ impl App {
                     None => self.open_folder(folder),
                 }
             }
-            // Renaming, publishing and deleting are for one's own folders, from the list of them.
-            KeyCode::Char('r' | 'p' | 'x') | KeyCode::Delete if menu.game.is_none() => {
-                let Some(folder) = menu.selected().filter(|f| f.mine).cloned() else { return };
+            // Renaming and deleting are done from the list of folders.
+            KeyCode::Char('r' | 'x') | KeyCode::Delete if menu.game.is_none() => {
+                let Some(folder) = menu.selected() else { return };
                 match key.code {
                     KeyCode::Char('r') => menu.naming = Some((Some(folder.id), Input::new(&folder.name))),
-                    KeyCode::Char('p') => {
-                        let public = !folder.public;
-                        let done = if public {
-                            ("Publicada como colección", "Published as a collection")
-                        } else {
-                            ("Vuelve a ser privada", "Private again")
-                        };
-                        self.spawn(move |api| Msg::FoldersChanged(api.update_folder(folder.id, json!({ "public": public })), done));
-                    }
                     _ => self.confirm = Some(Confirm::DeleteFolder(folder.id)),
                 }
             }

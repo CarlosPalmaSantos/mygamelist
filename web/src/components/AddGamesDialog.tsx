@@ -8,43 +8,61 @@ import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
-import type { FolderDetail } from "@mygamelist/shared";
+import type { Game } from "@mygamelist/shared";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { api } from "../api.ts";
 import { useMessages } from "../i18n.ts";
-import { useAction } from "../queries.ts";
 import { Cover } from "./Cover.tsx";
 import { Loaded } from "./Page.tsx";
 import { SearchField } from "./SearchField.tsx";
 
-/** Searches all games and puts them in, or takes them out of, a folder without leaving it. */
-export function AddGamesDialog({ folder, onClose }: { folder: FolderDetail; onClose(): void }) {
+interface Props {
+  /** "list" offers the user's own games, "all" searches every game. */
+  from: "list" | "all";
+  inside: Set<number>;
+  busy?: boolean;
+  onToggle(game: Game, add: boolean): void;
+  onClose(): void;
+}
+
+const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Puts games in, or takes them out of, a folder or collection without leaving it. */
+export function AddGamesDialog({ from, inside, busy, onToggle, onClose }: Props) {
   const t = useMessages();
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
-  const put = useAction(api.setInFolder);
-  const inside = new Set(folder.items.map((g) => g.id));
 
   useEffect(() => {
     const timer = setTimeout(() => setQ(text.trim()), 400);
     return () => clearTimeout(timer);
   }, [text]);
 
-  const query = useQuery({ queryKey: ["search", q], queryFn: () => api.search(q), enabled: q !== "", placeholderData: keepPreviousData });
+  const search = useQuery({
+    queryKey: ["search", q],
+    queryFn: async () => (await api.search(q)).games,
+    enabled: from === "all" && q !== "",
+    placeholderData: keepPreviousData,
+  });
+  const list = useQuery({ queryKey: ["library"], queryFn: api.library, enabled: from === "list" });
+  const query = from === "all" ? search : list;
+  const games: Game[] | undefined =
+    from === "all" ? search.data : list.data?.map((e) => e.game).filter((g) => fold(g.name).includes(fold(text.trim()))).sort((a, b) => a.name.localeCompare(b.name));
 
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="sm">
       <DialogTitle>{t.addGames}</DialogTitle>
       <DialogContent sx={{ height: "60dvh" }}>
         <Box sx={{ pt: 0.5 }}>
-          <SearchField autoFocus label={t.findGame} value={text} onChange={setText} />
+          <SearchField autoFocus label={from === "list" ? t.filter : t.findGame} value={text} onChange={setText} />
         </Box>
-        {q !== "" && (
-          <Loaded query={query}>
-            {({ games }) => (
+        {from === "list" && <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{t.onlyListed}</Typography>}
+        {(from === "list" || q !== "") && (
+          <Loaded query={{ ...query, data: games } as typeof search}>
+            {(found) => (
               <Stack spacing={1} sx={{ mt: 2 }}>
-                {games.map((game) => {
+                {found.map((game) => {
                   const added = inside.has(game.id);
                   return (
                     <Box key={game.id} sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
@@ -58,15 +76,15 @@ export function AddGamesDialog({ folder, onClose }: { folder: FolderDetail; onCl
                         startIcon={added ? <CheckIcon /> : <AddIcon />}
                         aria-pressed={added}
                         aria-label={`${added ? t.added : t.add}: ${game.name}`}
-                        disabled={put.busy}
-                        onClick={() => put.run(folder.id, game.id, !added)}
+                        disabled={busy}
+                        onClick={() => onToggle(game, !added)}
                       >
                         {added ? t.added : t.add}
                       </Button>
                     </Box>
                   );
                 })}
-                {!games.length && <Typography color="text.secondary">{t.noResults(q)}</Typography>}
+                {!found.length && <Typography color="text.secondary">{text.trim() ? t.noResults(text.trim()) : t.noGames}</Typography>}
               </Stack>
             )}
           </Loaded>

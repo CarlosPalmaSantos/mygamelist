@@ -5,7 +5,11 @@ One server, several users, three clients: web, Android and terminal.
 
 ## Folders and collections
 
-Group games in folders, whatever their status, even ones that are not in your list. Publish a folder to turn it into a **collection**, such as every game of a saga: all users of your server can browse it and see how many of its games they have completed, but only its author can change it. Games are shown by release date.
+**Folders** are private: they are your own way to organise the games in your list, and live in *My games*. A game shows in a folder while it has a status.
+
+**Collections** are related games, such as a saga, that everyone on the server sees, in the order their author gave them. You can follow them and see how many of their games you have completed. Anyone can create one. Only its author and the administrators change it; everyone else proposes changes (games, order, name or description), which they accept or reject.
+
+The first account of the server is its administrator, and can name others in *Account* on the web.
 
 | Folder | What it is | Built with |
 | --- | --- | --- |
@@ -105,7 +109,7 @@ curl -L https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download
 ./mygamelist
 ```
 
-Press `?` for the keys. `/` filters the list on screen, and `b` searches all games. `c` opens folders and collections, and `f` puts the selected game in folders. Covers need a terminal with Kitty graphics, such as Kitty or Ghostty; others get coloured blocks.
+Press `?` for the keys. `/` filters the list on screen, and `b` searches all games. `c` opens the collections (inside one, `m` follows it, `E` edits it or proposes changes and `P` shows the proposals), `F` opens your folders and `f` puts the selected game in them. Covers need a terminal with Kitty graphics, such as Kitty or Ghostty; others get coloured blocks.
 
 ## Development
 

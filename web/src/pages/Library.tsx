@@ -6,6 +6,8 @@ import Chip from "@mui/material/Chip";
 import MenuItem from "@mui/material/MenuItem";
 import Skeleton from "@mui/material/Skeleton";
 import Stack from "@mui/material/Stack";
+import Tab from "@mui/material/Tab";
+import Tabs from "@mui/material/Tabs";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { type LibraryEntry, STATUSES, type Status } from "@mygamelist/shared";
@@ -14,6 +16,7 @@ import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api } from "../api.ts";
 import { Cover } from "../components/Cover.tsx";
+import { FolderList } from "../components/FolderList.tsx";
 import { GAME_GRID } from "../components/grid.ts";
 import { Empty, Loaded, Page } from "../components/Page.tsx";
 import { SearchField } from "../components/SearchField.tsx";
@@ -36,13 +39,19 @@ const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCas
 
 export function LibraryPage() {
   const t = useMessages();
+  const [params, setParams] = useSearchParams();
+  const folders = params.get("view") === "folders";
   const query = useQuery({ queryKey: ["library"], queryFn: api.library });
   return (
     <Page>
-      <Typography variant="h4" component="h1" sx={{ mb: 2 }}>
+      <Typography variant="h4" component="h1" sx={{ mb: 1 }}>
         {t.library}
       </Typography>
-      <Loaded query={query} skeleton={<Skeletons />}>{(entries) => <Library entries={entries} />}</Loaded>
+      <Tabs value={folders ? "folders" : "games"} onChange={(_, v) => setParams(v === "games" ? {} : { view: v }, { replace: true })} sx={{ mb: 2 }}>
+        <Tab value="games" label={t.games} />
+        <Tab value="folders" label={t.folders} />
+      </Tabs>
+      {folders ? <FolderList /> : <Loaded query={query} skeleton={<Skeletons />}>{(entries) => <Library entries={entries} />}</Loaded>}
     </Page>
   );
 }

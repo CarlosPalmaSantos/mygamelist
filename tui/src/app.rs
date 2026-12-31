@@ -1,7 +1,9 @@
 //! Application state and key handling. Network calls run on threads and report back as `Msg`.
 
+mod collections;
 mod folders;
 
+pub use collections::{CollectionMenu, Editor, EditorFocus};
 pub use folders::{FolderMenu, Listing};
 
 use std::{
@@ -20,7 +22,7 @@ use ratatui_image::{picker::Picker, protocol::StatefulProtocol};
 use serde_json::json;
 
 use crate::{
-    api::{Api, Error, Folder, Game, GameDetail, Playthrough, Result, Row, Session, Status, Tag},
+    api::{Api, Collection, CollectionDetail, Error, Folder, Game, GameDetail, Playthrough, Result, Row, Session, Status, Tag},
     input::Input,
     lang::{Lang, tr, trf},
 };
@@ -45,6 +47,19 @@ pub enum Msg {
     /// The games of an open folder.
     Folder(i64, Result<(Folder, Vec<Row>)>),
     FoldersChanged(Result<()>, (&'static str, &'static str)),
+    Collections(Result<Vec<Collection>>),
+    Collection(i64, Result<CollectionDetail>),
+    CollectionsChanged(Result<()>, (&'static str, &'static str)),
+    /// The collection editor was saved or its proposal sent.
+    EditorSaved(Result<()>, (&'static str, &'static str)),
+    /// Games found from within the collection editor.
+    EditorFound(String, Result<(Vec<Row>, bool)>),
+}
+
+/// What the results are the games of, when not a search.
+pub enum Open {
+    Folder(Folder),
+    Collection(Box<CollectionDetail>),
 }
 
 pub struct Login {
@@ -214,6 +229,7 @@ pub enum Confirm {
     RemoveGame(i64),
     DeleteRun(i64),
     DeleteFolder(i64),
+    DeleteCollection(i64),
     RemoveFromFolder(i64, i64),
     SignOut,
 }
@@ -247,8 +263,12 @@ pub struct App {
     pub form: Option<Form>,
     pub game_form: Option<GameForm>,
     pub menu: Option<FolderMenu>,
-    /// Set when the results are a folder's games.
-    pub folder: Option<Folder>,
+    pub collections: Option<CollectionMenu>,
+    pub editor: Option<Editor>,
+    /// The selected entry of the open collection's proposals, while they are on screen.
+    pub proposals: Option<usize>,
+    /// Set when the results are a folder's or a collection's games.
+    pub open: Option<Open>,
     pub confirm: Option<Confirm>,
     pub help: bool,
     /// Text for the bottom line, and whether it is an error.
@@ -283,7 +303,10 @@ impl App {
             form: None,
             game_form: None,
             menu: None,
-            folder: None,
+            collections: None,
+            editor: None,
+            proposals: None,
+            open: None,
             confirm: None,
             help: false,
             notice: None,
@@ -319,7 +342,10 @@ impl App {
         self.form = None;
         self.game_form = None;
         self.menu = None;
-        self.folder = None;
+        self.collections = None;
+        self.editor = None;
+        self.proposals = None;
+        self.open = None;
         self.confirm = None;
         self.focus = Focus::List;
     }
@@ -475,7 +501,7 @@ impl App {
                 self.select_game(id);
             }
             Msg::Found(query, found) => {
-                if query != self.query || self.results.is_none() || self.folder.is_some() {
+                if query != self.query || self.results.is_none() || self.open.is_some() {
                     return;
                 }
                 self.searching = false;
@@ -531,7 +557,7 @@ impl App {
                     self.query = game.name.clone();
                     self.found_filter = Input::default();
                     self.searching = false;
-                    self.folder = None;
+                    self.open = None;
                     self.results = Some(vec![Row { game, status: None, playthroughs: 0, tags: vec![] }]);
                     self.select(0);
                     self.notice = Some((tr("Juego añadido: pulsa 1-6 para marcarlo", "Game added: press 1-6 to mark it").into(), false));
@@ -557,7 +583,13 @@ impl App {
                 if let Some(id) = self.selected().map(|r| r.game.id) {
                     self.load_detail(id);
                 }
+                self.reload_open();
             }
+            Msg::Collections(listed) => self.collections_listed(listed),
+            Msg::Collection(id, opened) => self.collection_opened(id, opened),
+            Msg::CollectionsChanged(saved, done) => self.collections_changed(saved, done),
+            Msg::EditorSaved(saved, done) => self.editor_saved(saved, done),
+            Msg::EditorFound(query, found) => self.editor_found(query, found),
             Msg::Folders(game, listing) => self.folders_listed(game, listing),
             Msg::Folder(id, opened) => self.folder_opened(id, opened),
             Msg::FoldersChanged(saved, done) => self.folders_changed(saved, done),
@@ -587,6 +619,10 @@ impl App {
             let multiline = form.focus == Field::Notes;
             if let Some(input) = form.input() {
                 input.paste(text, multiline);
+            }
+        } else if let Some(editor) = &mut self.editor {
+            if let Some(input) = editor.input() {
+                input.paste(text, false);
             }
         } else if let Some((_, name)) = self.menu.as_mut().and_then(|m| m.naming.as_mut()) {
             name.paste(text, false);
@@ -624,8 +660,14 @@ impl App {
             self.form_key(key);
         } else if self.game_form.is_some() {
             self.game_form_key(key);
+        } else if self.editor.is_some() {
+            self.editor_key(key);
         } else if self.menu.is_some() {
             self.menu_key(key);
+        } else if self.collections.is_some() {
+            self.collections_key(key);
+        } else if self.proposals.is_some() {
+            self.proposals_key(key);
         } else if let Some(prompt) = self.prompt {
             self.prompt_key(prompt, key);
         } else {
@@ -693,7 +735,7 @@ impl App {
         self.found_filter = Input::default();
         self.prompt = None;
         self.searching = true;
-        self.folder = None;
+        self.open = None;
         self.results = Some(vec![]);
         self.sync_selection();
         self.spawn(move |api| {
@@ -705,7 +747,7 @@ impl App {
     fn close_search(&mut self) {
         let id = self.selected().map(|r| r.game.id);
         self.results = None;
-        self.folder = None;
+        self.open = None;
         self.select_game(id);
     }
 
@@ -725,7 +767,7 @@ impl App {
             }
             KeyCode::Char('a') => {
                 // After a search with no luck, start from what was searched.
-                let name = if self.results.is_some() && self.folder.is_none() { self.query.as_str() } else { "" };
+                let name = if self.results.is_some() && self.open.is_none() { self.query.as_str() } else { "" };
                 self.game_form = Some(GameForm::new(name, None));
             }
             KeyCode::Char('e') => match self.current() {
@@ -735,13 +777,25 @@ impl App {
             },
             KeyCode::Char('c') => {
                 self.leave_runs();
+                self.open_collections();
+            }
+            KeyCode::Char('F') => {
+                self.leave_runs();
                 self.open_folders(None);
             }
-            KeyCode::Char('f') => {
-                if let Some(game) = self.selected().map(|r| (r.game.id, r.game.name.clone())) {
+            KeyCode::Char('f') => match self.selected() {
+                Some(r) if r.status.is_none() => {
+                    self.notice = Some((tr("Ponle un estado (1-6) para guardarlo en una carpeta", "Give it a status (1-6) to put it in a folder").into(), true));
+                }
+                Some(r) => {
+                    let game = (r.game.id, r.game.name.clone());
                     self.open_folders(Some(game));
                 }
-            }
+                None => {}
+            },
+            KeyCode::Char('m') => self.toggle_follow(),
+            KeyCode::Char('E') => self.edit_open_collection(),
+            KeyCode::Char('P') => self.show_proposals(),
             KeyCode::Char('/') => {
                 self.leave_runs();
                 self.prompt = Some(Prompt::Filter);
@@ -791,9 +845,10 @@ impl App {
                 self.confirm = match self.focus {
                     Focus::Runs => self.selected_run().map(|r| Confirm::DeleteRun(r.id)),
                     // Inside a folder it takes the game out of the folder, not out of the list.
-                    Focus::List => match &self.folder {
-                        Some(f) if f.mine => self.selected().map(|r| Confirm::RemoveFromFolder(f.id, r.game.id)),
-                        Some(_) => None,
+                    Focus::List => match &self.open {
+                        Some(Open::Folder(f)) => self.selected().map(|r| Confirm::RemoveFromFolder(f.id, r.game.id)),
+                        // A collection changes through its editor.
+                        Some(Open::Collection(_)) => None,
                         None => self.selected().filter(|r| r.status.is_some()).map(|r| Confirm::RemoveGame(r.game.id)),
                     },
                 }
@@ -842,6 +897,9 @@ impl App {
             Confirm::RemoveGame(id) => self.spawn(move |api| Msg::Saved(api.remove(id), ("Juego quitado de tu lista", "Game removed from your list"))),
             Confirm::DeleteRun(id) => self.spawn(move |api| Msg::Saved(api.delete_playthrough(id), ("Partida borrada", "Playthrough deleted"))),
             Confirm::DeleteFolder(id) => self.spawn(move |api| Msg::FoldersChanged(api.delete_folder(id), ("Carpeta borrada", "Folder deleted"))),
+            Confirm::DeleteCollection(id) => {
+                self.spawn(move |api| Msg::CollectionsChanged(api.delete_collection(id), ("Colección borrada", "Collection deleted")))
+            }
             Confirm::RemoveFromFolder(folder, game) => {
                 self.spawn(move |api| Msg::FoldersChanged(api.set_in_folder(folder, game, false), ("Quitado de la carpeta", "Removed from the folder")))
             }
@@ -961,7 +1019,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::api::Game;
+    use crate::api::{Changes, Game, Proposal};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn row(id: i64, name: &str, status: Status, tags: &[&str]) -> Row {
@@ -979,7 +1037,7 @@ mod tests {
 
     fn detail(id: i64) -> GameDetail {
         let game = row(id, "x", Status::Played, &[]).game;
-        GameDetail { game, editable: false, status: None, playthroughs: vec![], available_tags: vec![], folder_ids: vec![] }
+        GameDetail { game, editable: false, status: None, playthroughs: vec![], available_tags: vec![], folder_ids: vec![], collections: vec![] }
     }
 
     fn app() -> App {
@@ -1075,47 +1133,125 @@ mod tests {
         assert_eq!(names(&app).len(), 3, "then goes back to the library, unfiltered");
     }
 
+    fn draws(app: &mut App) {
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for size in [(1, 1), (30, 8), (80, 24), (140, 45)] {
+            terminal.backend_mut().resize(size.0, size.1);
+            terminal.draw(|f| crate::ui::draw(f, app)).unwrap();
+        }
+    }
+
+    fn typed(app: &mut App, text: &str) {
+        text.chars().for_each(|c| press(app, KeyCode::Char(c)));
+    }
+
     #[test]
     fn folders_open_as_a_list_and_games_can_be_put_in_them() {
-        let folder = |id: i64, name: &str, mine: bool| Folder {
-            id,
-            name: name.into(),
-            public: !mine,
-            owner: "bob".into(),
-            mine,
-        };
+        let folder = |id: i64, name: &str| Folder { id, name: name.into() };
         let mut app = app();
-        press(&mut app, KeyCode::Char('c'));
-        app.message(Msg::Folders(None, Ok((vec![folder(7, "Verano", true), folder(8, "Saga", false)], vec![]))));
-        press(&mut app, KeyCode::Down);
-        press(&mut app, KeyCode::Char('x'));
-        assert!(app.confirm.is_none(), "other people's collections cannot be deleted");
+        press(&mut app, KeyCode::Char('F'));
+        app.message(Msg::Folders(None, Ok((vec![folder(7, "Verano")], vec![]))));
         press(&mut app, KeyCode::Enter);
         assert!(app.menu.is_none() && app.searching);
-        app.message(Msg::Folder(8, Ok((folder(8, "Saga", false), vec![row(2, "Hades", Status::Played, &[])]))));
+        app.message(Msg::Folder(7, Ok((folder(7, "Verano"), vec![row(2, "Hades", Status::Played, &[])]))));
         assert_eq!(names(&app), ["Hades"]);
         press(&mut app, KeyCode::Char('x'));
-        assert!(app.confirm.is_none(), "nor changed");
+        assert!(matches!(app.confirm, Some(Confirm::RemoveFromFolder(7, 2))));
+        press(&mut app, KeyCode::Esc);
 
         press(&mut app, KeyCode::Char('f'));
         app.message(Msg::Folders(None, Ok((vec![], vec![]))));
         assert!(!app.menu.as_ref().unwrap().loaded, "a late listing for another menu is ignored");
-        app.message(Msg::Folders(Some(2), Ok((vec![folder(7, "Verano", true)], vec![7]))));
+        app.message(Msg::Folders(Some(2), Ok((vec![folder(7, "Verano")], vec![7]))));
         assert!(app.menu.as_ref().unwrap().inside.contains(&7));
-        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        for size in [(1, 1), (30, 8), (80, 24)] {
-            terminal.backend_mut().resize(size.0, size.1);
-            terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
-        }
+        draws(&mut app);
         press(&mut app, KeyCode::Char('n'));
         press(&mut app, KeyCode::Char('q'));
         assert_eq!(app.menu.as_ref().unwrap().naming.as_ref().unwrap().1.text(), "q");
-        terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        draws(&mut app);
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Esc);
         press(&mut app, KeyCode::Esc);
-        assert!(app.folder.is_none());
+        assert!(app.open.is_none());
         assert_eq!(names(&app).len(), 3);
+    }
+
+    fn saga(can_edit: bool) -> CollectionDetail {
+        CollectionDetail {
+            collection: Collection { id: 8, name: "Saga".into(), owner: "bob".into(), can_edit, games: 2, ..Default::default() },
+            rows: vec![row(2, "Hades", Status::Played, &[]), row(1, "Celeste", Status::Playing, &[])],
+            proposals: vec![Proposal {
+                id: 3,
+                author: "eva".into(),
+                mine: false,
+                changes: Changes { remove: vec![1], ..Default::default() },
+                games: vec![row(1, "Celeste", Status::Playing, &[]).game],
+                note: "sobra".into(),
+                status: "pending".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn collections_are_edited_by_their_owner_and_proposed_to_by_the_rest() {
+        for can_edit in [true, false] {
+            let mut app = app();
+            press(&mut app, KeyCode::Char('c'));
+            app.message(Msg::Collections(Ok(vec![saga(can_edit).collection])));
+            draws(&mut app);
+            press(&mut app, KeyCode::Char('x'));
+            assert_eq!(app.confirm.is_some(), can_edit, "only its editors delete it");
+            if can_edit {
+                press(&mut app, KeyCode::Esc); // no to the confirmation
+            }
+            press(&mut app, KeyCode::Enter);
+            app.message(Msg::Collection(8, Ok(saga(can_edit))));
+            assert_eq!(names(&app), ["Hades", "Celeste"], "in the collection's order");
+            draws(&mut app);
+
+            press(&mut app, KeyCode::Char('P'));
+            assert_eq!(app.proposals, Some(0));
+            draws(&mut app);
+            press(&mut app, KeyCode::Esc);
+
+            press(&mut app, KeyCode::Char('E'));
+            assert_eq!(app.editor.as_ref().unwrap().proposing(), !can_edit);
+            assert_eq!(app.editor.as_ref().unwrap().changes(), Changes::default());
+            // To the games, and move the second one up.
+            press(&mut app, KeyCode::Tab);
+            press(&mut app, KeyCode::Tab);
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Char('K'));
+            assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { order: vec![1, 2], ..Default::default() });
+            press(&mut app, KeyCode::Char('x'));
+            assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { remove: vec![1], ..Default::default() });
+            // Search from inside and add what is found.
+            press(&mut app, KeyCode::Tab);
+            typed(&mut app, "cel");
+            press(&mut app, KeyCode::Enter);
+            app.message(Msg::EditorFound("cel".into(), Ok((vec![row(4, "Celeste 64", Status::Played, &[])], true))));
+            press(&mut app, KeyCode::Down);
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { add: vec![4], remove: vec![1], ..Default::default() });
+            draws(&mut app);
+            press(&mut app, KeyCode::Esc);
+            assert!(app.editor.is_none() && app.open.is_some());
+        }
+    }
+
+    #[test]
+    fn a_new_collection_needs_a_name() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('c'));
+        app.message(Msg::Collections(Ok(vec![])));
+        press(&mut app, KeyCode::Char('n'));
+        app.event(Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)));
+        assert!(!app.editor.as_ref().unwrap().busy);
+        typed(&mut app, "Zelda");
+        assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { name: Some("Zelda".into()), ..Default::default() });
+        draws(&mut app);
+        app.event(Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL)));
+        assert!(app.editor.as_ref().unwrap().busy);
     }
 
     #[test]

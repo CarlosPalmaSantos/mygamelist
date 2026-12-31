@@ -12,7 +12,7 @@ import { useAction } from "../queries.ts";
 import { FolderDialog } from "./FolderDialog.tsx";
 
 /** The user's folders, to put this game in or take it out. */
-export function GameFolders({ gameId, folderIds }: { gameId: number; folderIds: number[] }) {
+export function GameFolders({ gameId, folderIds, listed }: { gameId: number; folderIds: number[]; listed: boolean }) {
   const t = useMessages();
   const folders = useQuery({ queryKey: ["folders"], queryFn: api.folders });
   const put = useAction(api.setInFolder);
@@ -20,7 +20,8 @@ export function GameFolders({ gameId, folderIds }: { gameId: number; folderIds: 
   return (
     <Box>
       <Typography variant="h6" component="h2" sx={{ mb: 1.5 }}>{t.folders}</Typography>
-      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+      {!listed && <Typography color="text.secondary">{t.folderNeedsStatus}</Typography>}
+      <Box sx={{ display: listed ? "flex" : "none", flexWrap: "wrap", gap: 1 }}>
         {folders.data?.map((folder) => {
           const inside = folderIds.includes(folder.id);
           return (

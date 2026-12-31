@@ -88,16 +88,75 @@ pub struct GameDetail {
     /// The user's folders holding the game; servers older than folders do not say.
     #[serde(default)]
     pub folder_ids: Vec<i64>,
+    /// The collections holding the game.
+    #[serde(default)]
+    pub collections: Vec<Named>,
 }
 
-/// A folder of games. Public ones are the collections everyone on the server sees.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Named {
+    pub name: String,
+}
+
+/// The user's own private folder.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Folder {
     pub id: i64,
     pub name: String,
-    pub public: bool,
+}
+
+/// Related games, such as a saga, that everyone on the server sees.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collection {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
     pub owner: String,
     pub mine: bool,
+    /// For its author and administrators; everyone else proposes changes.
+    pub can_edit: bool,
+    pub following: bool,
+    pub games: usize,
+    pub done: usize,
+    /// Proposals waiting for the viewer's decision.
+    pub pending: usize,
+}
+
+/// What to do to a collection, applied at once or proposed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Changes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remove: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Proposal {
+    pub id: i64,
+    pub author: String,
+    pub mine: bool,
+    pub changes: Changes,
+    /// The games the changes speak of.
+    pub games: Vec<Game>,
+    pub note: String,
+    /// "pending", "accepted" or "rejected".
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CollectionDetail {
+    pub collection: Collection,
+    /// In the collection's order.
+    pub rows: Vec<Row>,
+    pub proposals: Vec<Proposal>,
 }
 
 /// A line of the list: a game of the user's library, or a search result.
@@ -305,8 +364,54 @@ impl Api {
         self.request("GET", "/folders", None)
     }
 
-    pub fn collections(&self) -> Result<Vec<Folder>> {
+    pub fn collections(&self) -> Result<Vec<Collection>> {
         self.request("GET", "/collections", None)
+    }
+
+    pub fn collection(&self, id: i64) -> Result<CollectionDetail> {
+        #[derive(Deserialize)]
+        struct Detail {
+            #[serde(flatten)]
+            collection: Collection,
+            items: Vec<Hit>,
+            proposals: Vec<Proposal>,
+        }
+        let detail: Detail = self.request("GET", &format!("/collections/{id}"), None)?;
+        Ok(CollectionDetail { collection: detail.collection, rows: detail.items.into_iter().map(Row::from).collect(), proposals: detail.proposals })
+    }
+
+    pub fn create_collection(&self, changes: &Changes) -> Result<()> {
+        let _: Value = self.request("POST", "/collections", Some(json!(changes)))?;
+        Ok(())
+    }
+
+    pub fn change_collection(&self, id: i64, changes: &Changes) -> Result<()> {
+        let _: Value = self.request("PATCH", &format!("/collections/{id}"), Some(json!(changes)))?;
+        Ok(())
+    }
+
+    pub fn propose(&self, id: i64, changes: &Changes, note: &str) -> Result<()> {
+        let mut body = json!(changes);
+        body["note"] = note.into();
+        self.request("POST", &format!("/collections/{id}/proposals"), Some(body))
+    }
+
+    pub fn delete_collection(&self, id: i64) -> Result<()> {
+        self.request("DELETE", &format!("/collections/{id}"), None)
+    }
+
+    pub fn follow(&self, id: i64, follow: bool) -> Result<()> {
+        let method = if follow { "PUT" } else { "DELETE" };
+        self.request(method, &format!("/collections/{id}/follow"), None)
+    }
+
+    pub fn decide(&self, id: i64, proposal: i64, accept: bool) -> Result<()> {
+        let verb = if accept { "accept" } else { "reject" };
+        self.request("POST", &format!("/collections/{id}/proposals/{proposal}/{verb}"), None)
+    }
+
+    pub fn withdraw(&self, id: i64, proposal: i64) -> Result<()> {
+        self.request("DELETE", &format!("/collections/{id}/proposals/{proposal}"), None)
     }
 
     pub fn folder(&self, id: i64) -> Result<(Folder, Vec<Row>)> {

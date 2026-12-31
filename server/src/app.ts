@@ -6,10 +6,8 @@ import {
   type FolderDetail,
   type Game,
   type GameDetail,
-  type Lang,
   type LibraryEntry,
   type Playthrough,
-  pickLang,
   type SearchResult,
   STATUSES,
   type Status,
@@ -21,64 +19,23 @@ import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
-import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { DUMMY_HASH, hashPassword, hashToken, LoginLimiter, newToken, verifyPassword } from "./auth.ts";
+import { collectionRoutes } from "./collections.ts";
 import { transaction } from "./db.ts";
 import { COVER_PATH, type GameRow, GameStore, rowToGame } from "./games.ts";
+import { ApiError, bad, body, type Fields, gameParam, idParam, langOf, notFound, oneLine, textField, type Name } from "./http.ts";
 import type { IgdbClient } from "./igdb.ts";
 
 const DAY = 86_400_000;
 const SESSION_TTL = 180 * DAY;
 
-type Env = { Variables: { user: User; tokenHash: string }; Bindings: { incoming?: { socket: { remoteAddress?: string } } } };
+export type Env = { Variables: { user: User; tokenHash: string }; Bindings: { incoming?: { socket: { remoteAddress?: string } } } };
 type PlaythroughRow = { id: number; game_id: number; started_at: string | null; finished_at: string | null; notes: string };
 type TagRow = { id: number; name: string; game_id: number | null };
-type FolderRow = { id: number; user_id: number; name: string; description: string; public: number; owner: string; games: number; done: number };
-type Fields = Record<string, unknown>;
-
-/** An error in both languages; the client's Accept-Language decides which one it gets. */
-class ApiError extends HTTPException {
-  text: Record<Lang, string>;
-  constructor(status: ContentfulStatusCode, es: string, en: string) {
-    super(status, { message: en });
-    this.text = { es, en };
-  }
-}
-
-const bad = (es: string, en: string) => new ApiError(400, es, en);
-const notFound = (es: string, en: string) => new ApiError(404, es, en);
-
-/** Clients that do not say are older ones, which were only in Spanish. */
-const langOf = (c: Context) => pickLang(c.req.header("Accept-Language")?.split(",") ?? [], "es");
+type FolderRow = { id: number; name: string; description: string; games: number; done: number };
+type UserRow = { id: number; username: string; admin: number };
+const toUser = (r: UserRow): User => ({ id: r.id, username: r.username, admin: r.admin === 1 });
 const toTag = (r: TagRow): Tag => ({ id: r.id, name: r.name, gameId: r.game_id });
-
-async function body(c: Context): Promise<Fields> {
-  const json = await c.req.json().catch(() => null);
-  if (typeof json !== "object" || json === null || Array.isArray(json)) throw bad("Se esperaba un objeto JSON", "Expected a JSON object");
-  return json as Fields;
-}
-
-function idParam(c: Context): number {
-  const id = Number(c.req.param("id"));
-  if (!Number.isSafeInteger(id) || id <= 0) throw bad("Id no válido", "Invalid id");
-  return id;
-}
-
-/** Games added by users have negative ids. */
-function gameParam(c: Context, name = "id"): number {
-  const id = Number(c.req.param(name));
-  if (!Number.isSafeInteger(id) || id === 0) throw bad("Id no válido", "Invalid id");
-  return id;
-}
-
-/** What a field is called in each language, at the start of a sentence. */
-type Name = readonly [es: string, en: string];
-
-function textField(value: unknown, [es, en]: Name, max: number): string {
-  const text = value == null ? "" : value;
-  if (typeof text !== "string" || text.length > max) throw bad(`${es} admite hasta ${max} caracteres`, `${en} can have up to ${max} characters`);
-  return text.trim();
-}
 
 function listField(value: unknown, name: Name): string[] {
   const list = value ?? [];
@@ -94,8 +51,6 @@ function dateField(value: unknown, [es, en]: Name): string | null {
   }
   throw bad(`${es} debe ser una fecha AAAA-MM-DD válida`, `${en} must be a valid YYYY-MM-DD date`);
 }
-
-const oneLine = (value: unknown) => (typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "");
 
 function nameField(value: unknown): string {
   const name = oneLine(value);
@@ -151,13 +106,17 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     }
     const hash = await hashPassword(passwordField(password));
     const user = transaction(db, () => {
+      // The oldest account runs the server: it can change any collection and name other administrators.
       const row = db
-        .prepare("INSERT INTO users (username, password, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING id, username")
-        .get(username, hash, Date.now()) as unknown as User | undefined;
+        .prepare(
+          `INSERT INTO users (username, password, created_at, admin) VALUES (?, ?, ?, NOT EXISTS (SELECT 1 FROM users))
+           ON CONFLICT DO NOTHING RETURNING id, username, admin`,
+        )
+        .get(username, hash, Date.now()) as unknown as UserRow | undefined;
       if (!row) throw new ApiError(409, "Ese usuario ya existe", "That username is taken");
       const tag = db.prepare("INSERT INTO tags (user_id, name) VALUES (?, ?)");
       for (const name of DEFAULT_TAGS[langOf(c)]) tag.run(row.id, name);
-      return { id: row.id, username: row.username };
+      return toUser(row);
     });
     return c.json(openSession(user), 201);
   });
@@ -167,8 +126,8 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     if (typeof username !== "string" || typeof password !== "string") throw bad("Faltan el usuario o la contraseña", "Username and password are required");
     const key = `${c.env?.incoming?.socket.remoteAddress ?? ""}|${username.toLowerCase()}`;
     if (limiter.blocked(key)) throw new ApiError(429, "Demasiados intentos, prueba más tarde", "Too many attempts, try again later");
-    const row = db.prepare("SELECT id, username, password FROM users WHERE username = ?").get(username) as
-      | { id: number; username: string; password: string }
+    const row = db.prepare("SELECT id, username, admin, password FROM users WHERE username = ?").get(username) as
+      | (UserRow & { password: string })
       | undefined;
     const ok = await verifyPassword(password, row?.password ?? DUMMY_HASH);
     if (!row || !ok) {
@@ -176,7 +135,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
       throw new ApiError(401, "Usuario o contraseña incorrectos", "Wrong username or password");
     }
     limiter.reset(key);
-    return c.json(openSession({ id: row.id, username: row.username }));
+    return c.json(openSession(toUser(row)));
   });
 
   // Public because <img> cannot send the token; the random name keeps covers from being guessed.
@@ -195,13 +154,13 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     const token = c.req.header("Authorization")?.match(/^Bearer (.+)$/)?.[1];
     const tokenHash = token ? hashToken(token) : "";
     const row = db
-      .prepare("SELECT u.id, u.username, s.last_used FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.last_used > ?")
-      .get(tokenHash, Date.now() - SESSION_TTL) as { id: number; username: string; last_used: number } | undefined;
+      .prepare("SELECT u.id, u.username, u.admin, s.last_used FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.last_used > ?")
+      .get(tokenHash, Date.now() - SESSION_TTL) as (UserRow & { last_used: number }) | undefined;
     if (!row) throw new ApiError(401, "No has iniciado sesión", "You are not signed in");
     if (Date.now() - row.last_used > DAY) {
       db.prepare("UPDATE sessions SET last_used = ? WHERE token_hash = ?").run(Date.now(), tokenHash);
     }
-    c.set("user", { id: row.id, username: row.username });
+    c.set("user", toUser(row));
     c.set("tokenHash", tokenHash);
     await next();
   });
@@ -226,6 +185,31 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
       db.prepare("UPDATE users SET password = ? WHERE id = ?").run(hash, id);
       db.prepare("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?").run(id, c.get("tokenHash"));
     });
+    return c.body(null, 204);
+  });
+
+  // ---- Administrators ----
+
+  const requireAdmin = (c: Context<Env>) => {
+    if (!c.get("user").admin) throw new ApiError(403, "Solo para administradores", "Administrators only");
+  };
+  const users = () => (db.prepare("SELECT id, username, admin FROM users ORDER BY username").all() as unknown as UserRow[]).map(toUser);
+
+  app.get("/api/users", (c) => {
+    requireAdmin(c);
+    return c.json(users());
+  });
+
+  app.patch("/api/users/:id", async (c) => {
+    const { admin } = await body(c);
+    requireAdmin(c);
+    const id = idParam(c);
+    if (typeof admin !== "boolean") throw bad("admin debe ser true o false", "admin must be true or false");
+    if (!db.prepare("SELECT 1 FROM users WHERE id = ?").get(id)) throw notFound("Usuario no encontrado", "User not found");
+    if (!admin && !db.prepare("SELECT 1 FROM users WHERE admin = 1 AND id <> ?").get(id)) {
+      throw new ApiError(409, "Tiene que quedar al menos un administrador", "There must be at least one administrator");
+    }
+    db.prepare("UPDATE users SET admin = ? WHERE id = ?").run(Number(admin), id);
     return c.body(null, 204);
   });
 
@@ -298,6 +282,9 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
           .prepare("SELECT f.id FROM folders f JOIN folder_games fg ON fg.folder_id = f.id WHERE f.user_id = ? AND fg.game_id = ?")
           .all(id, game.id) as { id: number }[]
       ).map((r) => r.id),
+      collections: db
+        .prepare("SELECT c.id, c.name FROM collections c JOIN collection_games cg ON cg.collection_id = c.id WHERE cg.game_id = ? ORDER BY c.name")
+        .all(game.id) as unknown as GameDetail["collections"],
     } satisfies GameDetail);
   });
 
@@ -491,48 +478,31 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     return c.body(null, 204);
   });
 
-  // ---- Folders and collections ----
+  // ---- Folders: a private way to organise one's own list ----
 
-  /** Folders as `viewer` sees them. `where` is one of the fixed conditions below, never user input. */
-  const folders = (viewer: number, where: string, ...params: number[]): Folder[] => {
+  // A game only shows in a folder while it is in the list: taking its status away hides it, not forgets it.
+  const folders = (userId: number, where = "1", ...params: number[]): Folder[] => {
     const rows = db
       .prepare(
-        `SELECT f.id, f.user_id, f.name, f.description, f.public, u.username AS owner,
-           count(fg.game_id) AS games, count(l.game_id) AS done
-         FROM folders f JOIN users u ON u.id = f.user_id
+        `SELECT f.id, f.name, f.description, count(l.game_id) AS games,
+           count(CASE WHEN l.status IN ('played', 'platinum') THEN 1 END) AS done
+         FROM folders f
          LEFT JOIN folder_games fg ON fg.folder_id = f.id
-         LEFT JOIN library l ON l.user_id = ? AND l.game_id = fg.game_id AND l.status IN ('played', 'platinum')
-         WHERE ${where} GROUP BY f.id ORDER BY f.name, u.username`,
+         LEFT JOIN library l ON l.user_id = f.user_id AND l.game_id = fg.game_id
+         WHERE f.user_id = ? AND ${where} GROUP BY f.id ORDER BY f.name`,
       )
-      .all(viewer, ...params) as unknown as FolderRow[];
+      .all(userId, ...params) as unknown as FolderRow[];
     const covers = db.prepare(
-      `SELECT g.cover FROM folder_games fg JOIN games g ON g.id = fg.game_id
+      `SELECT g.cover FROM folder_games fg JOIN games g ON g.id = fg.game_id JOIN library l ON l.game_id = g.id AND l.user_id = ?
        WHERE fg.folder_id = ? AND g.cover IS NOT NULL ORDER BY g.release_date IS NULL, g.release_date, g.name LIMIT 4`,
     );
-    return rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      description: r.description,
-      public: r.public === 1,
-      owner: r.owner,
-      mine: r.user_id === viewer,
-      games: r.games,
-      done: r.done,
-      covers: (covers.all(r.id) as { cover: string }[]).map((g) => g.cover),
-    }));
+    return rows.map((r) => ({ ...r, covers: (covers.all(userId, r.id) as { cover: string }[]).map((g) => g.cover) }));
   };
 
-  /** A folder the user may see: their own, or a public one. Private ones look like they do not exist. */
+  /** Other users' folders look like they do not exist. */
   const requireFolder = (c: Context<Env>): Folder => {
-    const { id } = c.get("user");
-    const [folder] = folders(id, "f.id = ? AND (f.public = 1 OR f.user_id = ?)", idParam(c), id);
+    const [folder] = folders(c.get("user").id, "f.id = ?", idParam(c));
     if (!folder) throw notFound("Carpeta no encontrada", "Folder not found");
-    return folder;
-  };
-
-  const requireOwnFolder = (c: Context<Env>): Folder => {
-    const folder = requireFolder(c);
-    if (!folder.mine) throw new ApiError(403, "Solo quien creó la colección puede cambiarla", "Only the user who made the collection can change it");
     return folder;
   };
 
@@ -540,26 +510,23 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     const name = "name" in input || !old ? oneLine(input.name) : old.name;
     if (!name || name.length > 80) throw bad("El nombre de la carpeta debe tener entre 1 y 80 caracteres", "Folder names must have 1 to 80 characters");
     const description = "description" in input ? textField(input.description, ["La descripción", "The description"], 2000) : (old?.description ?? "");
-    const isPublic = "public" in input ? input.public : (old?.public ?? false);
-    if (typeof isPublic !== "boolean") throw bad("public debe ser true o false", "public must be true or false");
-    return [name, description, Number(isPublic)] as const;
+    return [name, description] as const;
   };
 
   const folderTaken = () => new ApiError(409, "Ya tienes una carpeta con ese nombre", "You already have a folder with that name");
   const touchFolder = (id: number) => db.prepare("UPDATE folders SET updated_at = ? WHERE id = ?").run(Date.now(), id);
 
-  app.get("/api/folders", (c) => c.json(folders(c.get("user").id, "f.user_id = ?", c.get("user").id)));
-  app.get("/api/collections", (c) => c.json(folders(c.get("user").id, "f.public = 1")));
+  app.get("/api/folders", (c) => c.json(folders(c.get("user").id)));
 
   app.get("/api/folders/:id", (c) => {
     const folder = requireFolder(c);
     const rows = db
       .prepare(
         `SELECT g.*, l.status FROM folder_games fg JOIN games g ON g.id = fg.game_id
-         LEFT JOIN library l ON l.user_id = ? AND l.game_id = g.id
+         JOIN library l ON l.user_id = ? AND l.game_id = g.id
          WHERE fg.folder_id = ? ORDER BY g.release_date IS NULL, g.release_date, g.name`,
       )
-      .all(c.get("user").id, folder.id) as unknown as (GameRow & { status: Status | null })[];
+      .all(c.get("user").id, folder.id) as unknown as (GameRow & { status: Status })[];
     return c.json({ ...folder, items: rows.map((r) => ({ ...rowToGame(r), status: r.status })) } satisfies FolderDetail);
   });
 
@@ -567,7 +534,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     const fields = folderFields(await body(c));
     const { id } = c.get("user");
     const row = db
-      .prepare("INSERT INTO folders (user_id, name, description, public, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id")
+      .prepare("INSERT INTO folders (user_id, name, description, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id")
       .get(id, ...fields, Date.now()) as { id: number } | undefined;
     if (!row) throw folderTaken();
     return c.json(folders(id, "f.id = ?", row.id)[0]!, 201);
@@ -575,34 +542,37 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
 
   app.patch("/api/folders/:id", async (c) => {
     const input = await body(c);
-    const folder = requireOwnFolder(c);
+    const folder = requireFolder(c);
     const { changes } = db
-      .prepare("UPDATE OR IGNORE folders SET name = ?, description = ?, public = ?, updated_at = ? WHERE id = ?")
+      .prepare("UPDATE OR IGNORE folders SET name = ?, description = ?, updated_at = ? WHERE id = ?")
       .run(...folderFields(input, folder), Date.now(), folder.id);
     if (!changes) throw folderTaken();
     return c.json(folders(c.get("user").id, "f.id = ?", folder.id)[0]!);
   });
 
   app.delete("/api/folders/:id", (c) => {
-    db.prepare("DELETE FROM folders WHERE id = ?").run(requireOwnFolder(c).id);
+    db.prepare("DELETE FROM folders WHERE id = ?").run(requireFolder(c).id);
     return c.body(null, 204);
   });
 
-  app.put("/api/folders/:id/games/:game", async (c) => {
-    const game = await requireGame(gameParam(c, "game"));
-    const folder = requireOwnFolder(c);
-    db.prepare("INSERT INTO folder_games (folder_id, game_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(folder.id, game.id);
+  app.put("/api/folders/:id/games/:game", (c) => {
+    const folder = requireFolder(c);
+    const gameId = gameParam(c, "game");
+    if (!statusOf(c.get("user").id, gameId)) throw bad("Pon primero un estado al juego para guardarlo en una carpeta", "Give the game a status before putting it in a folder");
+    db.prepare("INSERT INTO folder_games (folder_id, game_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(folder.id, gameId);
     touchFolder(folder.id);
     return c.body(null, 204);
   });
 
   app.delete("/api/folders/:id/games/:game", (c) => {
-    const folder = requireOwnFolder(c);
+    const folder = requireFolder(c);
     const { changes } = db.prepare("DELETE FROM folder_games WHERE folder_id = ? AND game_id = ?").run(folder.id, gameParam(c, "game"));
     if (!changes) throw notFound("El juego no está en la carpeta", "The game is not in the folder");
     touchFolder(folder.id);
     return c.body(null, 204);
   });
+
+  collectionRoutes(app, db, store, requireGame);
 
   app.all("/api/*", () => {
     throw notFound("No encontrado", "Not found");

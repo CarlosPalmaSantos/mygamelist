@@ -96,13 +96,62 @@ const MIGRATIONS = [
   ) STRICT, WITHOUT ROWID;
   CREATE INDEX folder_games_game ON folder_games(game_id);
   `,
+  `
+  -- Folders are now only a private way to organise one's own list; collections are shared by everyone.
+  ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;
+  UPDATE users SET admin = 1 WHERE id = (SELECT id FROM users ORDER BY created_at, id LIMIT 1);
+
+  CREATE TABLE collections (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    description TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (user_id, name)
+  ) STRICT;
+
+  CREATE TABLE collection_games (
+    collection_id INTEGER NOT NULL REFERENCES collections ON DELETE CASCADE,
+    game_id INTEGER NOT NULL REFERENCES games,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (collection_id, game_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX collection_games_game ON collection_games(game_id);
+
+  CREATE TABLE collection_follows (
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    collection_id INTEGER NOT NULL REFERENCES collections ON DELETE CASCADE,
+    PRIMARY KEY (user_id, collection_id)
+  ) STRICT, WITHOUT ROWID;
+
+  -- changes is a CollectionChanges as JSON; status is pending, accepted or rejected.
+  CREATE TABLE proposals (
+    id INTEGER PRIMARY KEY,
+    collection_id INTEGER NOT NULL REFERENCES collections ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    changes TEXT NOT NULL,
+    note TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  CREATE INDEX proposals_collection ON proposals(collection_id);
+
+  -- The public folders of 1.3 become collections, in the order they were shown.
+  INSERT INTO collections SELECT id, user_id, name, description, updated_at FROM folders WHERE public = 1;
+  INSERT INTO collection_games
+    SELECT fg.folder_id, fg.game_id, row_number() OVER (PARTITION BY fg.folder_id ORDER BY g.release_date IS NULL, g.release_date, g.name)
+    FROM folder_games fg JOIN folders f ON f.id = fg.folder_id JOIN games g ON g.id = fg.game_id WHERE f.public = 1;
+  DELETE FROM folders WHERE public = 1;
+  ALTER TABLE folders DROP COLUMN public;
+  `,
 ];
 
-export function openDb(path: string): DatabaseSync {
+/** `version` stops at an older schema, to test upgrading from it. */
+export function openDb(path: string, version = MIGRATIONS.length): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;");
   const { user_version } = db.prepare("PRAGMA user_version").get() as { user_version: number };
-  for (let v = user_version; v < MIGRATIONS.length; v++) {
+  for (let v = user_version; v < version; v++) {
     transaction(db, () => db.exec(`${MIGRATIONS[v]}; PRAGMA user_version = ${v + 1};`));
   }
   return db;
