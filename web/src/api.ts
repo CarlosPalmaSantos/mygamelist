@@ -1,0 +1,112 @@
+import type {
+  AuthResponse,
+  GameDetail,
+  LibraryEntry,
+  Playthrough,
+  PlaythroughInput,
+  SearchResult,
+  Status,
+  Tag,
+  User,
+} from "@mygamelist/shared";
+
+interface Session {
+  /** Empty when the server that hosts the web client is used. */
+  server: string;
+  token: string;
+  user: User;
+}
+
+const SESSION_KEY = "session";
+const SERVER_KEY = "server";
+
+let session: Session | null = JSON.parse(localStorage.getItem(SESSION_KEY) ?? "null");
+const listeners = new Set<() => void>();
+
+export const getSession = () => session;
+export const lastServer = () => localStorage.getItem(SERVER_KEY) ?? "";
+export const onSessionChange = (fn: () => void) => {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+};
+
+function setSession(next: Session | null) {
+  session = next;
+  if (next) {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(next));
+    localStorage.setItem(SERVER_KEY, next.server);
+  } else {
+    localStorage.removeItem(SESSION_KEY);
+  }
+  for (const fn of listeners) fn();
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown, server = session?.server ?? ""): Promise<T> {
+  const token = session?.token;
+  let res: Response;
+  try {
+    res = await fetch(`${server}/api${path}`, {
+      method,
+      headers: {
+        ...(body !== undefined && { "Content-Type": "application/json" }),
+        ...(token && { Authorization: `Bearer ${token}` }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    throw new ApiError(0, "No se puede conectar con el servidor");
+  }
+  if (res.status === 204) return undefined as T;
+  const json = await res.json().catch(() => null);
+  if (!res.ok || json === null) {
+    // Only drop the session if it is still the one that was rejected.
+    if (res.status === 401 && token && session?.token === token) setSession(null);
+    throw new ApiError(res.status, json?.error ?? "Respuesta inesperada del servidor");
+  }
+  return json;
+}
+
+/** Accepts "192.168.1.5:3000" as well as a full URL. */
+export function normalizeServer(input: string): string {
+  const text = input.trim().replace(/\/+$/, "");
+  return !text || /^https?:\/\//i.test(text) ? text : `http://${text}`;
+}
+
+export const api = {
+  async signIn(mode: "login" | "register", server: string, username: string, password: string) {
+    const base = normalizeServer(server);
+    const { token, user } = await request<AuthResponse>("POST", `/auth/${mode}`, { username, password }, base);
+    setSession({ server: base, token, user });
+  },
+  async signOut() {
+    await request("POST", "/auth/logout").catch(() => {});
+    setSession(null);
+  },
+  changePassword: (current: string, password: string) => request<void>("PUT", "/auth/password", { current, password }),
+
+  library: () => request<LibraryEntry[]>("GET", "/library"),
+  search: (q: string) => request<SearchResult>("GET", `/games/search?q=${encodeURIComponent(q)}`),
+  game: (id: number) => request<GameDetail>("GET", `/games/${id}`),
+  setStatus: (id: number, status: Status | null) =>
+    status ? request<void>("PUT", `/library/${id}`, { status }) : request<void>("DELETE", `/library/${id}`),
+
+  savePlaythrough: (gameId: number, id: number | null, input: PlaythroughInput) =>
+    id === null
+      ? request<Playthrough>("POST", `/games/${gameId}/playthroughs`, input)
+      : request<Playthrough>("PATCH", `/playthroughs/${id}`, input),
+  deletePlaythrough: (id: number) => request<void>("DELETE", `/playthroughs/${id}`),
+
+  tags: () => request<Tag[]>("GET", "/tags"),
+  addTag: (name: string, gameId: number | null) => request<Tag>("POST", "/tags", { name, gameId }),
+  renameTag: (id: number, name: string) => request<Tag>("PATCH", `/tags/${id}`, { name }),
+  deleteTag: (id: number) => request<void>("DELETE", `/tags/${id}`),
+};

@@ -1,0 +1,289 @@
+//! Client for the mygamelist server. Every call blocks, so run them off the UI thread.
+
+use std::{fs, io, path::PathBuf, time::Duration};
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use ureq::{Agent, http::Request};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    Pending,
+    Playing,
+    Paused,
+    Played,
+    Platinum,
+    Dropped,
+}
+
+impl Status {
+    pub const ALL: [Status; 6] =
+        [Self::Pending, Self::Playing, Self::Paused, Self::Played, Self::Platinum, Self::Dropped];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Pendiente",
+            Self::Playing => "Jugando",
+            Self::Paused => "Pausa",
+            Self::Played => "Jugado",
+            Self::Platinum => "Platinado",
+            Self::Dropped => "Abandonado",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Game {
+    pub id: i64,
+    pub name: String,
+    pub summary: Option<String>,
+    pub cover: Option<String>,
+    pub release_date: Option<String>,
+    pub genres: Vec<String>,
+    pub platforms: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tag {
+    pub id: i64,
+    pub name: String,
+    /// `None` for general tags, otherwise the game the challenge belongs to.
+    pub game_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Playthrough {
+    pub id: i64,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub notes: String,
+    pub tags: Vec<Tag>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameDetail {
+    pub game: Game,
+    pub status: Option<Status>,
+    pub playthroughs: Vec<Playthrough>,
+    pub available_tags: Vec<Tag>,
+}
+
+/// A line of the list: a game of the user's library, or a search result.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub game: Game,
+    pub status: Option<Status>,
+    pub playthroughs: usize,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug)]
+pub enum Error {
+    /// The session is no longer valid.
+    SignedOut,
+    Other(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Session {
+    pub server: String,
+    pub username: String,
+    pub token: String,
+}
+
+impl Session {
+    fn path() -> Option<PathBuf> {
+        let dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+        Some(dir.join("mygamelist/session.json"))
+    }
+
+    pub fn load() -> Self {
+        Self::path()
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// The file holds a token, so only its owner may read it.
+    pub fn save(&self) -> io::Result<()> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let path = Self::path().ok_or(io::ErrorKind::NotFound)?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+        file.write_all(&serde_json::to_vec(self)?)
+    }
+}
+
+#[derive(Clone)]
+pub struct Api {
+    agent: Agent,
+    pub session: Session,
+}
+
+impl Api {
+    pub fn new(session: Session) -> Self {
+        let config = Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(20)))
+            .build();
+        Self { agent: config.into(), session }
+    }
+
+    fn request<T: DeserializeOwned>(&self, method: &str, path: &str, body: Option<Value>) -> Result<T> {
+        let mut req = Request::builder().method(method).uri(format!("{}/api{path}", self.session.server));
+        if !self.session.token.is_empty() {
+            req = req.header("Authorization", format!("Bearer {}", self.session.token));
+        }
+        let sent = match body {
+            Some(json) => req
+                .header("Content-Type", "application/json")
+                .body(json.to_string())
+                .map_err(|_| Error::Other("Dirección de servidor no válida".into()))
+                .map(|r| self.agent.run(r)),
+            None => req
+                .body(())
+                .map_err(|_| Error::Other("Dirección de servidor no válida".into()))
+                .map(|r| self.agent.run(r)),
+        }?;
+        let mut res = sent.map_err(|e| Error::Other(format!("No se puede conectar con el servidor ({e})")))?;
+        let status = res.status().as_u16();
+        let text = res.body_mut().read_to_string().map_err(|e| Error::Other(e.to_string()))?;
+        if status >= 400 {
+            if status == 401 && !self.session.token.is_empty() {
+                return Err(Error::SignedOut);
+            }
+            let message = serde_json::from_str::<Value>(&text).ok().and_then(|v| Some(v["error"].as_str()?.to_owned()));
+            return Err(Error::Other(message.unwrap_or(format!("El servidor respondió {status}"))));
+        }
+        let text = if text.is_empty() { "null" } else { &text };
+        serde_json::from_str(text).map_err(|_| Error::Other("Respuesta inesperada del servidor".into()))
+    }
+
+    pub fn sign_in(server: &str, username: &str, password: &str, register: bool) -> Result<Session> {
+        #[derive(Deserialize)]
+        struct User {
+            username: String,
+        }
+        #[derive(Deserialize)]
+        struct Auth {
+            token: String,
+            user: User,
+        }
+        let server = normalize_server(server);
+        let api = Self::new(Session { server: server.clone(), ..Default::default() });
+        let path = if register { "/auth/register" } else { "/auth/login" };
+        let auth: Auth = api.request("POST", path, Some(json!({ "username": username, "password": password })))?;
+        Ok(Session { server, username: auth.user.username, token: auth.token })
+    }
+
+    pub fn sign_out(&self) -> Result<()> {
+        self.request("POST", "/auth/logout", None)
+    }
+
+    pub fn library(&self) -> Result<Vec<Row>> {
+        #[derive(Deserialize)]
+        struct Entry {
+            game: Game,
+            status: Status,
+            playthroughs: usize,
+            tags: Vec<Tag>,
+        }
+        let entries: Vec<Entry> = self.request("GET", "/library", None)?;
+        Ok(entries
+            .into_iter()
+            .map(|e| Row {
+                game: e.game,
+                status: Some(e.status),
+                playthroughs: e.playthroughs,
+                tags: e.tags.into_iter().map(|t| t.name).collect(),
+            })
+            .collect())
+    }
+
+    /// Returns the games and whether they came from IGDB rather than only the server's own copy.
+    pub fn search(&self, query: &str) -> Result<(Vec<Row>, bool)> {
+        #[derive(Deserialize)]
+        struct Hit {
+            #[serde(flatten)]
+            game: Game,
+            status: Option<Status>,
+        }
+        #[derive(Deserialize)]
+        struct Found {
+            source: String,
+            games: Vec<Hit>,
+        }
+        let found: Found = self.request("GET", &format!("/games/search?q={}", encode(query)), None)?;
+        let rows = found.games.into_iter().map(|h| Row { game: h.game, status: h.status, playthroughs: 0, tags: vec![] });
+        Ok((rows.collect(), found.source == "igdb"))
+    }
+
+    pub fn game(&self, id: i64) -> Result<GameDetail> {
+        self.request("GET", &format!("/games/{id}"), None)
+    }
+
+    pub fn set_status(&self, id: i64, status: Status) -> Result<()> {
+        self.request("PUT", &format!("/library/{id}"), Some(json!({ "status": status })))
+    }
+
+    pub fn remove(&self, id: i64) -> Result<()> {
+        self.request("DELETE", &format!("/library/{id}"), None)
+    }
+
+    pub fn save_playthrough(&self, game: i64, id: Option<i64>, input: Value) -> Result<()> {
+        let _: Value = match id {
+            None => self.request("POST", &format!("/games/{game}/playthroughs"), Some(input))?,
+            Some(id) => self.request("PATCH", &format!("/playthroughs/{id}"), Some(input))?,
+        };
+        Ok(())
+    }
+
+    pub fn delete_playthrough(&self, id: i64) -> Result<()> {
+        self.request("DELETE", &format!("/playthroughs/{id}"), None)
+    }
+
+    pub fn add_tag(&self, name: &str, game: Option<i64>) -> Result<Tag> {
+        self.request("POST", "/tags", Some(json!({ "name": name, "gameId": game })))
+    }
+
+    pub fn cover(&self, image_id: &str) -> Option<image::DynamicImage> {
+        let url = format!("https://images.igdb.com/igdb/image/upload/t_cover_big/{}.jpg", encode(image_id));
+        let mut res = self.agent.get(&url).call().ok()?;
+        image::load_from_memory(&res.body_mut().read_to_vec().ok()?).ok()
+    }
+}
+
+fn normalize_server(input: &str) -> String {
+    let text = input.trim().trim_end_matches('/');
+    if text.starts_with("http://") || text.starts_with("https://") { text.into() } else { format!("http://{text}") }
+}
+
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn server_addresses_and_queries() {
+        assert_eq!(normalize_server(" 192.168.1.5:3000/ "), "http://192.168.1.5:3000");
+        assert_eq!(normalize_server("https://juegos.example"), "https://juegos.example");
+        assert_eq!(encode("Pokémon & más"), "Pok%C3%A9mon%20%26%20m%C3%A1s");
+    }
+}
