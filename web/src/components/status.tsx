@@ -1,5 +1,6 @@
 import BlockIcon from "@mui/icons-material/Block";
 import BookmarkAddIcon from "@mui/icons-material/BookmarkAdd";
+import BookmarkRemoveIcon from "@mui/icons-material/BookmarkRemove";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import EmojiEventsIcon from "@mui/icons-material/EmojiEvents";
 import PauseCircleIcon from "@mui/icons-material/PauseCircle";
@@ -7,6 +8,7 @@ import ScheduleIcon from "@mui/icons-material/Schedule";
 import SportsEsportsIcon from "@mui/icons-material/SportsEsports";
 import type { SvgIconComponent } from "@mui/icons-material";
 import ButtonBase from "@mui/material/ButtonBase";
+import Divider from "@mui/material/Divider";
 import ListItemIcon from "@mui/material/ListItemIcon";
 import Menu from "@mui/material/Menu";
 import MenuItem from "@mui/material/MenuItem";
@@ -15,6 +17,7 @@ import { useState } from "react";
 import { api } from "../api.ts";
 import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
+import { ConfirmDialog } from "./ConfirmDialog.tsx";
 
 export const STATUS_ICONS: Record<Status, SvgIconComponent> = {
   pending: ScheduleIcon,
@@ -41,11 +44,15 @@ export const statusFill = (status: Status) => ({
   "& .MuiChip-icon": { color: "inherit" },
 });
 
-/** Shows a game's status and changes it from a menu, without opening the game. */
-export function StatusButton({ game, status }: { game: Game; status: Status | null }) {
+/**
+ * Shows a game's status, and changes it or removes the game from the list without opening it.
+ * `runs` is how many playthroughs it has, when known: removing the game deletes them.
+ */
+export function StatusButton({ game, status, runs }: { game: Game; status: Status | null; runs?: number }) {
   const t = useMessages();
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const change = useAction(api.setStatus);
+  const [removing, setRemoving] = useState(false);
   const Icon = status ? STATUS_ICONS[status] : BookmarkAddIcon;
   return (
     <>
@@ -88,7 +95,29 @@ export function StatusButton({ game, status }: { game: Game; status: Status | nu
             </MenuItem>
           );
         })}
+        {status && <Divider />}
+        {status && (
+          <MenuItem
+            sx={{ color: "error.main" }}
+            onClick={() => {
+              setAnchor(null);
+              if (runs === 0) change.run(game.id, null);
+              else setRemoving(true);
+            }}
+          >
+            <ListItemIcon sx={{ color: "inherit" }}><BookmarkRemoveIcon fontSize="small" /></ListItemIcon>
+            {t.removeFromList}
+          </MenuItem>
+        )}
       </Menu>
+      <ConfirmDialog
+        open={removing}
+        title={t.removeTitle}
+        text={runs ? t.removeText(runs) : t.removeAnyText}
+        action={t.remove}
+        onClose={() => setRemoving(false)}
+        onConfirm={() => change.run(game.id, null)}
+      />
     </>
   );
 }

@@ -283,6 +283,7 @@ fn draw_bottom(frame: &mut Frame, app: &App, area: Rect) {
             ("/", tr("filtrar", "filter")),
             ("b", tr("buscar", "search")),
             ("1-6", tr("estado", "status")),
+            ("x", tr("quitar", "remove")),
             ("n", tr("partida", "playthrough")),
             ("Enter", tr("partidas", "playthroughs")),
             ("o", tr("orden", "sort")),

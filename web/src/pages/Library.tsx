@@ -190,7 +190,7 @@ function GameCard({ entry: { game, status, playthroughs, tags } }: { entry: Libr
       </ButtonBase>
       {/* Same shape as the cover, to sit on its lower corner without being part of the link. */}
       <Box sx={{ position: "absolute", inset: "0 0 auto 0", aspectRatio: "3 / 4", p: 1, display: "flex", alignItems: "flex-end", pointerEvents: "none", "& > *": { pointerEvents: "auto" } }}>
-        <StatusButton game={game} status={status} />
+        <StatusButton game={game} status={status} runs={playthroughs} />
       </Box>
     </Box>
   );
