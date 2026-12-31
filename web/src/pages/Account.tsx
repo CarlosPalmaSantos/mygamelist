@@ -1,4 +1,8 @@
+import LogoutIcon from "@mui/icons-material/Logout";
+import Avatar from "@mui/material/Avatar";
+import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
+import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import ToggleButton from "@mui/material/ToggleButton";
@@ -6,63 +10,100 @@ import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { useColorScheme } from "@mui/material/styles";
 import { useQuery } from "@tanstack/react-query";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import { api, getSession } from "../api.ts";
+import { LanguagePicker } from "../components/LanguagePicker.tsx";
 import { Page } from "../components/Page.tsx";
 import { useToast } from "../components/Toast.tsx";
+import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
 
 export function AccountPage() {
+  const t = useMessages();
   const session = getSession();
   const { mode, setMode } = useColorScheme();
+  const version = useQuery({ queryKey: ["version"], queryFn: api.serverVersion });
+  const username = session?.user.username ?? "";
+
+  return (
+    <Page narrow>
+      <Stack spacing={2}>
+        <Stack direction="row" spacing={2} sx={{ alignItems: "center", pb: 1 }}>
+          <Avatar sx={{ width: 64, height: 64, fontSize: 28, fontWeight: 600, bgcolor: "primary.main", color: "primary.contrastText" }}>
+            {username.slice(0, 1).toUpperCase()}
+          </Avatar>
+          <Box sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
+            <Typography variant="h4" component="h1">{username}</Typography>
+            <Typography color="text.secondary">{session?.server || window.location.origin}</Typography>
+            {version.isSuccess && <Typography color="text.secondary">{t.serverVersion(version.data ?? t.oldServer)}</Typography>}
+          </Box>
+        </Stack>
+        <Section title={t.appearance}>
+          <Setting label={t.theme}>
+            <ToggleButtonGroup exclusive aria-label={t.theme} value={mode ?? "system"} onChange={(_, m) => m && setMode(m)}>
+              <ToggleButton value="light">{t.light}</ToggleButton>
+              <ToggleButton value="system">{t.system}</ToggleButton>
+              <ToggleButton value="dark">{t.dark}</ToggleButton>
+            </ToggleButtonGroup>
+          </Setting>
+          <Setting label={t.language}><LanguagePicker /></Setting>
+        </Section>
+        <Section title={t.changePassword}><PasswordForm /></Section>
+        <Button color="error" variant="outlined" startIcon={<LogoutIcon />} onClick={() => api.signOut()} sx={{ alignSelf: "flex-start" }}>
+          {t.signOut}
+        </Button>
+      </Stack>
+    </Page>
+  );
+}
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <Paper component="section" sx={{ p: { xs: 2, sm: 3 }, borderRadius: 6 }}>
+      <Typography variant="h6" component="h2" sx={{ mb: 2 }}>{title}</Typography>
+      <Stack spacing={2}>{children}</Stack>
+    </Paper>
+  );
+}
+
+function Setting({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, alignItems: "center", justifyContent: "space-between" }}>
+      <Typography>{label}</Typography>
+      {children}
+    </Box>
+  );
+}
+
+function PasswordForm() {
+  const t = useMessages();
+  const toast = useToast();
   const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
-  const toast = useToast();
-  const version = useQuery({ queryKey: ["version"], queryFn: api.serverVersion });
   const change = useAction(api.changePassword, () => {
     setCurrent("");
     setPassword("");
-    toast("Contraseña cambiada. Las demás sesiones se han cerrado.");
+    toast(t.passwordChanged);
   });
   const submit = (e: FormEvent) => {
     e.preventDefault();
     change.run(current, password);
   };
-
   return (
-    <Page narrow>
-      <Stack spacing={5} sx={{ alignItems: "flex-start" }}>
-        <div>
-          <Typography variant="h4" component="h1">{session?.user.username}</Typography>
-          <Typography color="text.secondary">{session?.server || window.location.origin}</Typography>
-          {version.data && <Typography color="text.secondary">Versión del servidor: {version.data}</Typography>}
-        </div>
-        <Stack spacing={1.5}>
-          <Typography variant="h6" component="h2">Tema</Typography>
-          <ToggleButtonGroup exclusive value={mode ?? "system"} onChange={(_, m) => m && setMode(m)}>
-            <ToggleButton value="light" sx={{ textTransform: "none", px: 3 }}>Claro</ToggleButton>
-            <ToggleButton value="system" sx={{ textTransform: "none", px: 3 }}>Sistema</ToggleButton>
-            <ToggleButton value="dark" sx={{ textTransform: "none", px: 3 }}>Oscuro</ToggleButton>
-          </ToggleButtonGroup>
-        </Stack>
-        <Stack component="form" onSubmit={submit} spacing={2} sx={{ width: "100%", maxWidth: 400, alignItems: "flex-start" }}>
-          <Typography variant="h6" component="h2">Cambiar contraseña</Typography>
-          <TextField fullWidth required type="password" label="Contraseña actual" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
-          <TextField
-            fullWidth
-            required
-            type="password"
-            label="Contraseña nueva"
-            helperText="Al menos 8 caracteres"
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            slotProps={{ htmlInput: { minLength: 8 } }}
-          />
-          <Button type="submit" variant="contained" disabled={change.busy}>Cambiar</Button>
-        </Stack>
-        <Button color="error" variant="outlined" onClick={() => api.signOut()}>Cerrar sesión</Button>
-      </Stack>
-    </Page>
+    <Stack component="form" onSubmit={submit} spacing={2} sx={{ alignItems: "flex-start" }}>
+      <TextField fullWidth required type="password" label={t.currentPassword} autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
+      <TextField
+        fullWidth
+        required
+        type="password"
+        label={t.newPassword}
+        helperText={t.passwordHelp}
+        autoComplete="new-password"
+        value={password}
+        onChange={(e) => setPassword(e.target.value)}
+        slotProps={{ htmlInput: { minLength: 8 } }}
+      />
+      <Button type="submit" variant="contained" disabled={change.busy}>{t.change}</Button>
+    </Stack>
   );
 }

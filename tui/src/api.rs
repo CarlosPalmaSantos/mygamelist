@@ -4,6 +4,7 @@ use std::{fs, io, path::PathBuf, time::Duration};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use crate::lang::{Lang, tr, trf};
 use ureq::{Agent, http::Request};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -23,12 +24,23 @@ impl Status {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Pending => "Pendiente",
-            Self::Playing => "Jugando",
-            Self::Paused => "Pausa",
-            Self::Played => "Jugado",
-            Self::Platinum => "Platinado",
-            Self::Dropped => "Abandonado",
+            Self::Pending => tr("Pendiente", "Pending"),
+            Self::Playing => tr("Jugando", "Playing"),
+            Self::Paused => tr("Pausa", "Paused"),
+            Self::Played => tr("Jugado", "Played"),
+            Self::Platinum => tr("Platinado", "Platinum"),
+            Self::Dropped => tr("Abandonado", "Dropped"),
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Pending => "○",
+            Self::Playing => "▶",
+            Self::Paused => "‖",
+            Self::Played => "✓",
+            Self::Platinum => "★",
+            Self::Dropped => "✗",
         }
     }
 }
@@ -98,6 +110,9 @@ pub struct Session {
     pub server: String,
     pub username: String,
     pub token: String,
+    /// `None` until the user picks one, to follow the terminal's locale.
+    #[serde(default)]
+    pub lang: Option<Lang>,
 }
 
 impl Session {
@@ -141,7 +156,8 @@ impl Api {
     }
 
     fn request<T: DeserializeOwned>(&self, method: &str, path: &str, body: Option<Value>) -> Result<T> {
-        let mut req = Request::builder().method(method).uri(format!("{}/api{path}", self.session.server));
+        let mut req = Request::builder().method(method).uri(format!("{}/api{path}", self.session.server))
+            .header("Accept-Language", Lang::current().code());
         if !self.session.token.is_empty() {
             req = req.header("Authorization", format!("Bearer {}", self.session.token));
         }
@@ -149,14 +165,14 @@ impl Api {
             Some(json) => req
                 .header("Content-Type", "application/json")
                 .body(json.to_string())
-                .map_err(|_| Error::Other("Dirección de servidor no válida".into()))
+                .map_err(|_| Error::Other(tr("Dirección de servidor no válida", "Invalid server address").into()))
                 .map(|r| self.agent.run(r)),
             None => req
                 .body(())
-                .map_err(|_| Error::Other("Dirección de servidor no válida".into()))
+                .map_err(|_| Error::Other(tr("Dirección de servidor no válida", "Invalid server address").into()))
                 .map(|r| self.agent.run(r)),
         }?;
-        let mut res = sent.map_err(|e| Error::Other(format!("No se puede conectar con el servidor ({e})")))?;
+        let mut res = sent.map_err(|e| Error::Other(trf!("No se puede conectar con el servidor ({e})", "Cannot reach the server ({e})")))?;
         let status = res.status().as_u16();
         let text = res.body_mut().read_to_string().map_err(|e| Error::Other(e.to_string()))?;
         if status >= 400 {
@@ -164,10 +180,10 @@ impl Api {
                 return Err(Error::SignedOut);
             }
             let message = serde_json::from_str::<Value>(&text).ok().and_then(|v| Some(v["error"].as_str()?.to_owned()));
-            return Err(Error::Other(message.unwrap_or(format!("El servidor respondió {status}"))));
+            return Err(Error::Other(message.unwrap_or(trf!("El servidor respondió {status}", "The server answered {status}"))));
         }
         let text = if text.is_empty() { "null" } else { &text };
-        serde_json::from_str(text).map_err(|_| Error::Other("Respuesta inesperada del servidor".into()))
+        serde_json::from_str(text).map_err(|_| Error::Other(tr("Respuesta inesperada del servidor", "Unexpected answer from the server").into()))
     }
 
     pub fn sign_in(server: &str, username: &str, password: &str, register: bool) -> Result<Session> {
@@ -184,7 +200,7 @@ impl Api {
         let api = Self::new(Session { server: server.clone(), ..Default::default() });
         let path = if register { "/auth/register" } else { "/auth/login" };
         let auth: Auth = api.request("POST", path, Some(json!({ "username": username, "password": password })))?;
-        Ok(Session { server, username: auth.user.username, token: auth.token })
+        Ok(Session { server, username: auth.user.username, token: auth.token, lang: None })
     }
 
     pub fn sign_out(&self) -> Result<()> {

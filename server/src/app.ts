@@ -4,8 +4,10 @@ import {
   DEFAULT_TAGS,
   type Game,
   type GameDetail,
+  type Lang,
   type LibraryEntry,
   type Playthrough,
+  pickLang,
   type SearchResult,
   STATUSES,
   type Status,
@@ -17,6 +19,7 @@ import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { DUMMY_HASH, hashPassword, hashToken, LoginLimiter, newToken, verifyPassword } from "./auth.ts";
 import { transaction } from "./db.ts";
 import { COVER_PATH, type GameRow, GameStore, rowToGame } from "./games.ts";
@@ -30,53 +33,68 @@ type PlaythroughRow = { id: number; game_id: number; started_at: string | null; 
 type TagRow = { id: number; name: string; game_id: number | null };
 type Fields = Record<string, unknown>;
 
-const bad = (message: string) => new HTTPException(400, { message });
-const notFound = (message: string) => new HTTPException(404, { message });
+/** An error in both languages; the client's Accept-Language decides which one it gets. */
+class ApiError extends HTTPException {
+  text: Record<Lang, string>;
+  constructor(status: ContentfulStatusCode, es: string, en: string) {
+    super(status, { message: en });
+    this.text = { es, en };
+  }
+}
+
+const bad = (es: string, en: string) => new ApiError(400, es, en);
+const notFound = (es: string, en: string) => new ApiError(404, es, en);
+
+/** Clients that do not say are older ones, which were only in Spanish. */
+const langOf = (c: Context) => pickLang(c.req.header("Accept-Language")?.split(",") ?? [], "es");
 const toTag = (r: TagRow): Tag => ({ id: r.id, name: r.name, gameId: r.game_id });
 
 async function body(c: Context): Promise<Fields> {
   const json = await c.req.json().catch(() => null);
-  if (typeof json !== "object" || json === null || Array.isArray(json)) throw bad("Se esperaba un objeto JSON");
+  if (typeof json !== "object" || json === null || Array.isArray(json)) throw bad("Se esperaba un objeto JSON", "Expected a JSON object");
   return json as Fields;
 }
 
 function idParam(c: Context): number {
   const id = Number(c.req.param("id"));
-  if (!Number.isSafeInteger(id) || id <= 0) throw bad("Id no válido");
+  if (!Number.isSafeInteger(id) || id <= 0) throw bad("Id no válido", "Invalid id");
   return id;
 }
 
 /** Games added by users have negative ids. */
 function gameParam(c: Context): number {
   const id = Number(c.req.param("id"));
-  if (!Number.isSafeInteger(id) || id === 0) throw bad("Id no válido");
+  if (!Number.isSafeInteger(id) || id === 0) throw bad("Id no válido", "Invalid id");
   return id;
 }
 
-function textField(value: unknown, name: string, max: number): string {
+/** What a field is called in each language, at the start of a sentence. */
+type Name = readonly [es: string, en: string];
+
+function textField(value: unknown, [es, en]: Name, max: number): string {
   const text = value == null ? "" : value;
-  if (typeof text !== "string" || text.length > max) throw bad(`${name} admite hasta ${max} caracteres`);
+  if (typeof text !== "string" || text.length > max) throw bad(`${es} admite hasta ${max} caracteres`, `${en} can have up to ${max} characters`);
   return text.trim();
 }
 
-function listField(value: unknown, name: string): string[] {
+function listField(value: unknown, name: Name): string[] {
   const list = value ?? [];
-  if (!Array.isArray(list) || list.length > 30) throw bad(`${name} debe ser una lista de hasta 30 textos`);
+  if (!Array.isArray(list) || list.length > 30) throw bad(`${name[0]} debe ser una lista de hasta 30 textos`, `${name[1]} must be a list of up to 30 texts`);
   return [...new Set(list.map((x) => textField(x, name, 60)).filter(Boolean))];
 }
 
-function dateField(value: unknown, name: string): string | null {
+function dateField(value: unknown, [es, en]: Name): string | null {
   if (value == null || value === "") return null;
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
     const d = new Date(`${value}T00:00:00Z`);
     if (!Number.isNaN(d.getTime()) && d.toISOString().startsWith(value)) return value;
   }
-  throw bad(`${name} debe ser una fecha AAAA-MM-DD válida`);
+  throw bad(`${es} debe ser una fecha AAAA-MM-DD válida`, `${en} must be a valid YYYY-MM-DD date`);
 }
 
 function nameField(value: unknown): string {
   const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
-  if (!name || name.length > 60) throw bad("La etiqueta debe tener entre 1 y 60 caracteres");
+  if (!name || name.length > 60) throw bad("La etiqueta debe tener entre 1 y 60 caracteres", "Tags must have 1 to 60 characters");
   return name;
 }
 
@@ -85,7 +103,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   const limiter = new LoginLimiter();
   const app = new Hono<Env>();
   const tooBig = () => {
-    throw new HTTPException(413, { message: "Los datos enviados son demasiado grandes" });
+    throw new ApiError(413, "Los datos enviados son demasiado grandes", "The data sent is too large");
   };
   const jsonLimit = bodyLimit({ maxSize: 64 * 1024, onError: tooBig });
   const coverLimit = bodyLimit({ maxSize: 1024 * 1024, onError: tooBig });
@@ -95,9 +113,10 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   app.use("/api/*", cors(), (c, next) => (c.req.path.endsWith("/cover") ? coverLimit : jsonLimit)(c, next));
 
   app.onError((err, c) => {
+    if (err instanceof ApiError) return c.json({ error: err.text[langOf(c)] }, err.status);
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
     console.error(err);
-    return c.json({ error: "Error interno del servidor" }, 500);
+    return c.json({ error: langOf(c) === "es" ? "Error interno del servidor" : "Internal server error" }, 500);
   });
 
   // ---- Auth ----
@@ -111,7 +130,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
 
   const passwordField = (value: unknown): string => {
     if (typeof value !== "string" || value.length < 8 || value.length > 200) {
-      throw bad("La contraseña debe tener entre 8 y 200 caracteres");
+      throw bad("La contraseña debe tener entre 8 y 200 caracteres", "The password must have 8 to 200 characters");
     }
     return value;
   };
@@ -121,18 +140,18 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   app.post("/api/auth/register", async (c) => {
     const { username, password } = await body(c);
     const anyUser = db.prepare("SELECT 1 FROM users LIMIT 1").get();
-    if (anyUser && !opts.registrationOpen) throw new HTTPException(403, { message: "El registro está cerrado" });
+    if (anyUser && !opts.registrationOpen) throw new ApiError(403, "El registro está cerrado", "Sign-ups are closed");
     if (typeof username !== "string" || !/^[\p{L}\p{N}_.-]{2,30}$/u.test(username)) {
-      throw bad("El usuario debe tener de 2 a 30 letras, números, puntos o guiones");
+      throw bad("El usuario debe tener de 2 a 30 letras, números, puntos o guiones", "The username must have 2 to 30 letters, digits, dots or dashes");
     }
     const hash = await hashPassword(passwordField(password));
     const user = transaction(db, () => {
       const row = db
         .prepare("INSERT INTO users (username, password, created_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING id, username")
         .get(username, hash, Date.now()) as unknown as User | undefined;
-      if (!row) throw new HTTPException(409, { message: "Ese usuario ya existe" });
+      if (!row) throw new ApiError(409, "Ese usuario ya existe", "That username is taken");
       const tag = db.prepare("INSERT INTO tags (user_id, name) VALUES (?, ?)");
-      for (const name of DEFAULT_TAGS) tag.run(row.id, name);
+      for (const name of DEFAULT_TAGS[langOf(c)]) tag.run(row.id, name);
       return { id: row.id, username: row.username };
     });
     return c.json(openSession(user), 201);
@@ -140,16 +159,16 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
 
   app.post("/api/auth/login", async (c) => {
     const { username, password } = await body(c);
-    if (typeof username !== "string" || typeof password !== "string") throw bad("Faltan el usuario o la contraseña");
+    if (typeof username !== "string" || typeof password !== "string") throw bad("Faltan el usuario o la contraseña", "Username and password are required");
     const key = `${c.env?.incoming?.socket.remoteAddress ?? ""}|${username.toLowerCase()}`;
-    if (limiter.blocked(key)) throw new HTTPException(429, { message: "Demasiados intentos, prueba más tarde" });
+    if (limiter.blocked(key)) throw new ApiError(429, "Demasiados intentos, prueba más tarde", "Too many attempts, try again later");
     const row = db.prepare("SELECT id, username, password FROM users WHERE username = ?").get(username) as
       | { id: number; username: string; password: string }
       | undefined;
     const ok = await verifyPassword(password, row?.password ?? DUMMY_HASH);
     if (!row || !ok) {
       limiter.fail(key);
-      throw new HTTPException(401, { message: "Usuario o contraseña incorrectos" });
+      throw new ApiError(401, "Usuario o contraseña incorrectos", "Wrong username or password");
     }
     limiter.reset(key);
     return c.json(openSession({ id: row.id, username: row.username }));
@@ -158,7 +177,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   // Public because <img> cannot send the token; the random name keeps covers from being guessed.
   app.get(`${COVER_PATH}:id`, (c) => {
     const data = store.cover(c.req.param("id"));
-    if (!data) throw notFound("Portada no encontrada");
+    if (!data) throw notFound("Portada no encontrada", "Cover not found");
     return c.body(data, 200, {
       "Content-Type": "image/jpeg",
       "X-Content-Type-Options": "nosniff",
@@ -173,7 +192,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     const row = db
       .prepare("SELECT u.id, u.username, s.last_used FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND s.last_used > ?")
       .get(tokenHash, Date.now() - SESSION_TTL) as { id: number; username: string; last_used: number } | undefined;
-    if (!row) throw new HTTPException(401, { message: "No has iniciado sesión" });
+    if (!row) throw new ApiError(401, "No has iniciado sesión", "You are not signed in");
     if (Date.now() - row.last_used > DAY) {
       db.prepare("UPDATE sessions SET last_used = ? WHERE token_hash = ?").run(Date.now(), tokenHash);
     }
@@ -195,7 +214,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     const { id } = c.get("user");
     const row = db.prepare("SELECT password FROM users WHERE id = ?").get(id) as { password: string };
     if (typeof current !== "string" || !(await verifyPassword(current, row.password))) {
-      throw new HTTPException(403, { message: "La contraseña actual no es correcta" });
+      throw new ApiError(403, "La contraseña actual no es correcta", "The current password is wrong");
     }
     const hash = await hashPassword(passwordField(password));
     transaction(db, () => {
@@ -222,9 +241,9 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   const requireGame = async (id: number) => {
     const game = await store.get(id).catch((e: Error) => {
       console.error("IGDB lookup failed:", e.message);
-      throw new HTTPException(502, { message: "IGDB no está disponible" });
+      throw new ApiError(502, "IGDB no está disponible", "IGDB is not available");
     });
-    if (!game) throw notFound("Juego no encontrado");
+    if (!game) throw notFound("Juego no encontrado", "Game not found");
     return game;
   };
 
@@ -275,20 +294,20 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   // ---- Games added by users: everyone finds them, only their author changes them ----
 
   const gameFields = (input: Fields, old?: Game) => {
-    const name = "name" in input || !old ? textField(input.name, "El nombre", 200) : old.name;
-    if (!name) throw bad("El juego necesita un nombre");
+    const name = "name" in input || !old ? textField(input.name, ["El nombre", "The name"], 200) : old.name;
+    if (!name) throw bad("El juego necesita un nombre", "The game needs a name");
     return {
       name,
-      summary: "summary" in input ? textField(input.summary, "La descripción", 5000) || null : (old?.summary ?? null),
-      releaseDate: "releaseDate" in input ? dateField(input.releaseDate, "La fecha de lanzamiento") : (old?.releaseDate ?? null),
-      genres: "genres" in input ? listField(input.genres, "Géneros") : (old?.genres ?? []),
-      platforms: "platforms" in input ? listField(input.platforms, "Plataformas") : (old?.platforms ?? []),
+      summary: "summary" in input ? textField(input.summary, ["La descripción", "The description"], 5000) || null : (old?.summary ?? null),
+      releaseDate: "releaseDate" in input ? dateField(input.releaseDate, ["La fecha de lanzamiento", "The release date"]) : (old?.releaseDate ?? null),
+      genres: "genres" in input ? listField(input.genres, ["Géneros", "Genres"]) : (old?.genres ?? []),
+      platforms: "platforms" in input ? listField(input.platforms, ["Plataformas", "Platforms"]) : (old?.platforms ?? []),
     };
   };
 
   const requireOwnGame = async (c: Context<Env>) => {
     const game = await requireGame(gameParam(c));
-    if (!store.isOwner(game.id, c.get("user").id)) throw new HTTPException(403, { message: "Solo quien añadió el juego puede cambiarlo" });
+    if (!store.isOwner(game.id, c.get("user").id)) throw new ApiError(403, "Solo quien añadió el juego puede cambiarlo", "Only the user who added the game can change it");
     return game;
   };
 
@@ -302,7 +321,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
 
   app.put("/api/games/:id/cover", async (c) => {
     const jpeg = new Uint8Array(await c.req.arrayBuffer());
-    if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) throw bad("La portada debe ser una imagen JPEG");
+    if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) throw bad("La portada debe ser una imagen JPEG", "The cover must be a JPEG image");
     return c.json(store.setCover(await requireOwnGame(c), jpeg));
   });
 
@@ -310,7 +329,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
 
   app.delete("/api/games/:id", async (c) => {
     if (!store.remove(await requireOwnGame(c), c.get("user").id)) {
-      throw new HTTPException(409, { message: "Otros usuarios tienen este juego, así que no se puede borrar" });
+      throw new ApiError(409, "Otros usuarios tienen este juego, así que no se puede borrar", "Other users have this game, so it cannot be deleted");
     }
     return c.body(null, 204);
   });
@@ -347,7 +366,9 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
 
   app.put("/api/library/:id", async (c) => {
     const { status } = await body(c);
-    if (!STATUSES.includes(status as Status)) throw bad(`El estado debe ser uno de: ${STATUSES.join(", ")}`);
+    if (!STATUSES.includes(status as Status)) {
+      throw bad(`El estado debe ser uno de: ${STATUSES.join(", ")}`, `The status must be one of: ${STATUSES.join(", ")}`);
+    }
     const game = await requireGame(gameParam(c));
     setStatus(c.get("user").id, game.id, status as Status);
     return c.body(null, 204);
@@ -355,20 +376,20 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
 
   app.delete("/api/library/:id", (c) => {
     const { changes } = db.prepare("DELETE FROM library WHERE user_id = ? AND game_id = ?").run(c.get("user").id, gameParam(c));
-    if (!changes) throw notFound("El juego no está en tu lista");
+    if (!changes) throw notFound("El juego no está en tu lista", "The game is not in your list");
     return c.body(null, 204);
   });
 
   // ---- Playthroughs ----
 
   const savePlaythrough = (userId: number, gameId: number, input: Fields, existing?: Playthrough): Playthrough => {
-    const startedAt = "startedAt" in input ? dateField(input.startedAt, "startedAt") : (existing?.startedAt ?? null);
-    const finishedAt = "finishedAt" in input ? dateField(input.finishedAt, "finishedAt") : (existing?.finishedAt ?? null);
-    if (startedAt && finishedAt && finishedAt < startedAt) throw bad("La fecha de fin es anterior a la de inicio");
+    const startedAt = "startedAt" in input ? dateField(input.startedAt, ["La fecha de inicio", "The start date"]) : (existing?.startedAt ?? null);
+    const finishedAt = "finishedAt" in input ? dateField(input.finishedAt, ["La fecha de fin", "The end date"]) : (existing?.finishedAt ?? null);
+    if (startedAt && finishedAt && finishedAt < startedAt) throw bad("La fecha de fin es anterior a la de inicio", "The end date is before the start date");
     const notes = input.notes ?? existing?.notes ?? "";
-    if (typeof notes !== "string" || notes.length > 10_000) throw bad("Las notas admiten hasta 10000 caracteres");
+    if (typeof notes !== "string" || notes.length > 10_000) throw bad("Las notas admiten hasta 10000 caracteres", "Notes can have up to 10000 characters");
     const tagIds = input.tagIds ?? existing?.tags.map((t) => t.id) ?? [];
-    if (!Array.isArray(tagIds) || !tagIds.every((t) => Number.isSafeInteger(t))) throw bad("tagIds debe ser una lista de ids");
+    if (!Array.isArray(tagIds) || !tagIds.every((t) => Number.isSafeInteger(t))) throw bad("tagIds debe ser una lista de ids", "tagIds must be a list of ids");
 
     const id = transaction(db, () => {
       let id = existing?.id;
@@ -389,7 +410,9 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
         "INSERT INTO playthrough_tags SELECT ?, id FROM tags WHERE id = ? AND user_id = ? AND (game_id IS NULL OR game_id = ?)",
       );
       for (const tagId of new Set(tagIds as number[])) {
-        if (!addTag.run(id, tagId, userId, gameId).changes) throw bad(`La etiqueta ${tagId} no se puede usar en este juego`);
+        if (!addTag.run(id, tagId, userId, gameId).changes) {
+          throw bad(`La etiqueta ${tagId} no se puede usar en este juego`, `Tag ${tagId} cannot be used on this game`);
+        }
       }
       db.prepare("UPDATE library SET updated_at = ? WHERE user_id = ? AND game_id = ?").run(Date.now(), userId, gameId);
       return id;
@@ -408,14 +431,14 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     const id = idParam(c);
     const userId = c.get("user").id;
     const row = db.prepare("SELECT game_id FROM playthroughs WHERE id = ? AND user_id = ?").get(id, userId) as { game_id: number } | undefined;
-    if (!row) throw notFound("Partida no encontrada");
+    if (!row) throw notFound("Partida no encontrada", "Playthrough not found");
     const existing = listPlaythroughs(userId, row.game_id).find((p) => p.id === id)!;
     return c.json(savePlaythrough(userId, row.game_id, input, existing));
   });
 
   app.delete("/api/playthroughs/:id", (c) => {
     const { changes } = db.prepare("DELETE FROM playthroughs WHERE id = ? AND user_id = ?").run(idParam(c), c.get("user").id);
-    if (!changes) throw notFound("Partida no encontrada");
+    if (!changes) throw notFound("Partida no encontrada", "Playthrough not found");
     return c.body(null, 204);
   });
 
@@ -426,13 +449,13 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     return c.json((rows as unknown as TagRow[]).map(toTag));
   });
 
-  const tagTaken = () => new HTTPException(409, { message: "Esa etiqueta ya existe" });
+  const tagTaken = () => new ApiError(409, "Esa etiqueta ya existe", "That tag already exists");
 
   app.post("/api/tags", async (c) => {
     const { name, gameId = null } = await body(c);
     const clean = nameField(name);
     if (gameId !== null) {
-      if (!Number.isSafeInteger(gameId)) throw bad("Id de juego no válido");
+      if (!Number.isSafeInteger(gameId)) throw bad("Id de juego no válido", "Invalid game id");
       await requireGame(gameId as number);
     }
     const row = db
@@ -447,19 +470,19 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     const name = nameField((await body(c)).name);
     const userId = c.get("user").id;
     const tag = db.prepare("SELECT id, name, game_id FROM tags WHERE id = ? AND user_id = ?").get(id, userId) as unknown as TagRow | undefined;
-    if (!tag) throw notFound("Etiqueta no encontrada");
+    if (!tag) throw notFound("Etiqueta no encontrada", "Tag not found");
     if (!db.prepare("UPDATE OR IGNORE tags SET name = ? WHERE id = ?").run(name, id).changes) throw tagTaken();
     return c.json(toTag({ ...tag, name }));
   });
 
   app.delete("/api/tags/:id", (c) => {
     const { changes } = db.prepare("DELETE FROM tags WHERE id = ? AND user_id = ?").run(idParam(c), c.get("user").id);
-    if (!changes) throw notFound("Etiqueta no encontrada");
+    if (!changes) throw notFound("Etiqueta no encontrada", "Tag not found");
     return c.body(null, 204);
   });
 
   app.all("/api/*", () => {
-    throw notFound("No encontrado");
+    throw notFound("No encontrado", "Not found");
   });
 
   return { app, store };

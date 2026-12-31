@@ -1,6 +1,7 @@
 //! Application state and key handling. Network calls run on threads and report back as `Msg`.
 
 use std::{
+    cmp::Reverse,
     collections::{HashMap, HashSet},
     sync::mpsc::Sender,
     thread,
@@ -17,6 +18,7 @@ use serde_json::json;
 use crate::{
     api::{Api, Error, Game, GameDetail, Playthrough, Result, Row, Session, Status, Tag},
     input::Input,
+    lang::{Lang, tr, trf},
 };
 
 /// Moving quickly through the list should not load every game passed over.
@@ -32,8 +34,8 @@ pub enum Msg {
     TagAdded(Result<Tag>),
     /// A game was added (`true`) or edited.
     GameSaved(Result<Game>, bool),
-    /// A change was saved, or failed; the text is shown on success.
-    Saved(Result<()>, &'static str),
+    /// A change was saved, or failed; the text is shown on success, in Spanish or English.
+    Saved(Result<()>, (&'static str, &'static str)),
 }
 
 pub struct Login {
@@ -48,6 +50,34 @@ pub struct Login {
 pub enum Focus {
     List,
     Runs,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sort {
+    Recent,
+    Name,
+    Release,
+    Replays,
+}
+
+impl Sort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recent => tr("últimos cambios", "recently changed"),
+            Self::Name => tr("nombre", "name"),
+            Self::Release => tr("lanzamiento", "release date"),
+            Self::Replays => tr("más rejugados", "most replayed"),
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Recent => Self::Name,
+            Self::Name => Self::Release,
+            Self::Release => Self::Replays,
+            Self::Replays => Self::Recent,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -136,15 +166,24 @@ impl Form {
 /// Adds a game that IGDB does not have, or edits one the user added.
 pub struct GameForm {
     pub id: Option<i64>,
-    /// In the order of `GameForm::LABELS`.
+    /// In the order of `GameForm::label`.
     pub fields: [Input; 5],
     pub focus: usize,
     pub busy: bool,
 }
 
 impl GameForm {
-    pub const LABELS: [&str; 5] = ["Nombre", "Lanzamiento", "Plataformas", "Géneros", "Descripción"];
     const SUMMARY: usize = 4;
+
+    pub fn label(field: usize) -> &'static str {
+        match field {
+            0 => tr("Nombre", "Name"),
+            1 => tr("Lanzamiento", "Release date"),
+            2 => tr("Plataformas", "Platforms"),
+            3 => tr("Géneros", "Genres"),
+            _ => tr("Descripción", "Description"),
+        }
+    }
 
     fn new(name: &str, game: Option<&Game>) -> Self {
         let fields = match game {
@@ -177,8 +216,14 @@ pub struct App {
     pub loaded: bool,
     /// Results of the last search; `None` while browsing the library.
     pub results: Option<Vec<Row>>,
+    /// What the results are for.
+    pub query: String,
     pub tab: Option<Status>,
     pub filter: Input,
+    pub found_filter: Input,
+    pub sort: Sort,
+    /// A search is on its way to the server.
+    pub searching: bool,
     pub search: Input,
     pub prompt: Option<Prompt>,
     pub focus: Focus,
@@ -207,8 +252,12 @@ impl App {
             library: vec![],
             loaded: false,
             results: None,
+            query: String::new(),
             tab: None,
             filter: Input::default(),
+            found_filter: Input::default(),
+            sort: Sort::Recent,
+            searching: false,
             search: Input::default(),
             prompt: None,
             focus: Focus::List,
@@ -267,7 +316,7 @@ impl App {
                 self.api.session.token.clear();
                 let _ = self.api.session.save();
                 self.show_login();
-                self.notice = Some(("La sesión ha caducado, vuelve a entrar".into(), true));
+                self.notice = Some((tr("La sesión ha caducado, vuelve a entrar", "Your session has expired, sign in again").into(), true));
             }
             Error::Other(text) => self.notice = Some((text, true)),
         }
@@ -277,18 +326,36 @@ impl App {
 
     /// The rows listed now, after applying the status tab and the text filter.
     pub fn rows(&self) -> Vec<&Row> {
-        if let Some(results) = &self.results {
-            return results.iter().collect();
+        if self.results.is_some() {
+            return self.matching().collect();
         }
-        self.matching().filter(|r| self.tab.is_none() || r.status == self.tab).collect()
+        let mut rows: Vec<&Row> = self.matching().filter(|r| self.tab.is_none() || r.status == self.tab).collect();
+        match self.sort {
+            Sort::Recent => {} // as the server sends them
+            Sort::Name => rows.sort_by_cached_key(|r| fold(&r.game.name)),
+            Sort::Release => rows.sort_by(|a, b| b.game.release_date.cmp(&a.game.release_date)),
+            Sort::Replays => rows.sort_by_key(|r| Reverse(r.playthroughs)),
+        }
+        rows
     }
 
-    /// Library rows that match the text filter, by name or tag.
+    /// Rows of the library, or of the search results, that match the text filter.
     pub fn matching(&self) -> impl Iterator<Item = &Row> {
-        let needle = self.filter.text().to_lowercase();
-        self.library.iter().filter(move |r| {
-            r.game.name.to_lowercase().contains(&needle) || r.tags.iter().any(|t| t.to_lowercase().contains(&needle))
+        let needle = fold(self.filter().text().trim());
+        self.results.as_ref().unwrap_or(&self.library).iter().filter(move |r| {
+            let game = &r.game;
+            let mut texts = std::iter::once(&game.name).chain(&r.tags).chain(&game.platforms).chain(&game.genres);
+            texts.any(|t| fold(t).contains(&needle))
         })
+    }
+
+    /// The filter of the list on screen: search results have their own.
+    pub fn filter(&self) -> &Input {
+        if self.results.is_some() { &self.found_filter } else { &self.filter }
+    }
+
+    fn filter_mut(&mut self) -> &mut Input {
+        if self.results.is_some() { &mut self.found_filter } else { &mut self.filter }
     }
 
     pub fn selected(&self) -> Option<&Row> {
@@ -367,10 +434,11 @@ impl App {
             return;
         }
         match msg {
-            Msg::SignedIn(Ok(session)) => {
+            Msg::SignedIn(Ok(mut session)) => {
+                session.lang = self.api.session.lang;
                 self.api = Api::new(session);
                 self.login = None;
-                self.notice = self.api.session.save().err().map(|e| (format!("No se pudo guardar la sesión: {e}"), true));
+                self.notice = self.api.session.save().err().map(|e| (trf!("No se pudo guardar la sesión: {e}", "Could not save the session: {e}"), true));
                 self.reload();
             }
             Msg::SignedIn(Err(e)) => {
@@ -389,15 +457,14 @@ impl App {
                 self.select_game(id);
             }
             Msg::Found(query, found) => {
-                if query != self.search.text() || self.results.is_none() {
+                if query != self.query || self.results.is_none() {
                     return;
                 }
+                self.searching = false;
                 match found {
                     Ok((rows, from_igdb)) => {
                         self.notice = if !from_igdb {
-                            Some(("IGDB no está disponible: solo aparecen juegos que el servidor ya conoce".into(), true))
-                        } else if rows.is_empty() {
-                            Some((format!("Sin resultados para «{query}»"), false))
+                            Some((tr("IGDB no está disponible: solo aparecen juegos que el servidor ya conoce", "IGDB is not available: only games the server already knows are shown").into(), true))
                         } else {
                             None
                         };
@@ -443,15 +510,17 @@ impl App {
                 let id = game.id;
                 if added {
                     // Shown on its own, ready to be given a status.
-                    self.search = Input::new(&game.name);
+                    self.query = game.name.clone();
+                    self.found_filter = Input::default();
+                    self.searching = false;
                     self.results = Some(vec![Row { game, status: None, playthroughs: 0, tags: vec![] }]);
                     self.select(0);
-                    self.notice = Some(("Juego añadido: pulsa 1-6 para marcarlo".into(), false));
+                    self.notice = Some((tr("Juego añadido: pulsa 1-6 para marcarlo", "Game added: press 1-6 to mark it").into(), false));
                 } else {
                     if let Some(hit) = self.results.iter_mut().flatten().find(|r| r.game.id == id) {
                         hit.game = game;
                     }
-                    self.notice = Some(("Juego guardado".into(), false));
+                    self.notice = Some((tr("Juego guardado", "Game saved").into(), false));
                     self.reload();
                     self.load_detail(id);
                 }
@@ -462,9 +531,9 @@ impl App {
                 }
                 self.error(e);
             }
-            Msg::Saved(Ok(()), text) => {
+            Msg::Saved(Ok(()), (es, en)) => {
                 self.form = None;
-                self.notice = Some((text.into(), false));
+                self.notice = Some((tr(es, en).into(), false));
                 self.reload();
                 if let Some(id) = self.selected().map(|r| r.game.id) {
                     self.load_detail(id);
@@ -500,14 +569,22 @@ impl App {
         } else if let Some(form) = &mut self.game_form {
             form.fields[form.focus].paste(text, form.focus == GameForm::SUMMARY);
         } else if let Some(prompt) = self.prompt {
-            let input = if prompt == Prompt::Search { &mut self.search } else { &mut self.filter };
+            let input = if prompt == Prompt::Search { &mut self.search } else { self.filter_mut() };
             input.paste(text, false);
+            self.sync_selection();
         }
     }
 
     fn key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             self.quit = true;
+            return;
+        }
+        if key.code == KeyCode::F(2) {
+            let lang = Lang::current().other();
+            lang.set();
+            self.api.session.lang = Some(lang);
+            self.notice = self.api.session.save().err().map(|e| (e.to_string(), true));
             return;
         }
         self.notice = None;
@@ -552,37 +629,50 @@ impl App {
     fn prompt_key(&mut self, prompt: Prompt, key: KeyEvent) {
         match (prompt, key.code) {
             (Prompt::Filter, KeyCode::Esc) => {
-                self.filter = Input::default();
+                *self.filter_mut() = Input::default();
                 self.prompt = None;
                 self.sync_selection();
             }
-            (Prompt::Search, KeyCode::Esc) => {
-                self.prompt = None;
-                if self.results.as_ref().is_none_or(Vec::is_empty) {
-                    self.close_search();
-                }
+            (Prompt::Search, KeyCode::Esc) => self.prompt = None,
+            // Nothing here matches, so look for it everywhere.
+            (Prompt::Filter, KeyCode::Enter) if self.rows().is_empty() => {
+                let query = self.filter().text();
+                *self.filter_mut() = Input::default();
+                self.start_search(&query);
             }
             (Prompt::Filter, KeyCode::Enter) => self.prompt = None,
             (Prompt::Search, KeyCode::Enter) => {
-                let query = self.search.text().trim().to_owned();
-                self.search = Input::new(&query);
-                if !query.is_empty() {
-                    self.prompt = None;
-                    self.results = Some(vec![]);
-                    self.sync_selection();
-                    self.notice = Some(("Buscando…".into(), false));
-                    self.spawn(move |api| {
-                        let found = api.search(&query);
-                        Msg::Found(query, found)
-                    });
-                }
-            }
+                let query = self.search.text();
+                self.start_search(&query);
+            },
+            (Prompt::Filter, KeyCode::Down) => self.scroll(1),
+            (Prompt::Filter, KeyCode::Up) => self.scroll(-1),
             (Prompt::Filter, _) => {
-                self.filter.key(key);
-                self.select(0);
+                let before = self.filter().text();
+                self.filter_mut().key(key);
+                if self.filter().text() != before {
+                    self.select(0);
+                }
             }
             (Prompt::Search, _) => self.search.key(key),
         }
+    }
+
+    fn start_search(&mut self, query: &str) {
+        let query = query.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.query = query.clone();
+        self.found_filter = Input::default();
+        self.prompt = None;
+        self.searching = true;
+        self.results = Some(vec![]);
+        self.sync_selection();
+        self.spawn(move |api| {
+            let found = api.search(&query);
+            Msg::Found(query, found)
+        });
     }
 
     fn close_search(&mut self) {
@@ -598,29 +688,37 @@ impl App {
             KeyCode::Char('L') => self.confirm = Some(Confirm::SignOut),
             KeyCode::Char('R') => {
                 self.reload();
-                self.notice = Some(("Actualizando…".into(), false));
+                self.notice = Some((tr("Actualizando…", "Refreshing…").into(), false));
             }
-            KeyCode::Char('b') => {
+            KeyCode::Char('b' | 's') => {
+                self.leave_runs();
                 self.search = Input::default();
                 self.prompt = Some(Prompt::Search);
             }
             KeyCode::Char('a') => {
                 // After a search with no luck, start from what was searched.
-                let name = if self.results.is_some() { self.search.text() } else { String::new() };
-                self.game_form = Some(GameForm::new(&name, None));
+                let name = if self.results.is_some() { self.query.as_str() } else { "" };
+                self.game_form = Some(GameForm::new(name, None));
             }
             KeyCode::Char('e') => match self.current() {
                 Some(d) if d.editable => self.game_form = Some(GameForm::new("", Some(&d.game))),
-                Some(_) => self.notice = Some(("Solo puedes editar los juegos que has añadido tú".into(), true)),
+                Some(_) => self.notice = Some((tr("Solo puedes editar los juegos que has añadido tú", "You can only edit games you added yourself").into(), true)),
                 None => {}
             },
-            KeyCode::Char('/') if self.results.is_none() => self.prompt = Some(Prompt::Filter),
+            KeyCode::Char('/') => {
+                self.leave_runs();
+                self.prompt = Some(Prompt::Filter);
+            }
+            KeyCode::Char('o') if self.results.is_none() => {
+                self.sort = self.sort.next();
+                self.select(0);
+            }
             KeyCode::Esc if self.focus == Focus::Runs => self.leave_runs(),
-            KeyCode::Esc if self.results.is_some() => self.close_search(),
-            KeyCode::Esc => {
-                self.filter = Input::default();
+            KeyCode::Esc if !self.filter().text().is_empty() => {
+                *self.filter_mut() = Input::default();
                 self.sync_selection();
             }
+            KeyCode::Esc if self.results.is_some() => self.close_search(),
             KeyCode::Tab | KeyCode::Right | KeyCode::Char('l') if self.focus == Focus::List => self.switch_tab(1),
             KeyCode::BackTab | KeyCode::Left | KeyCode::Char('h') if self.focus == Focus::List => self.switch_tab(-1),
             KeyCode::Left | KeyCode::Char('h') => self.leave_runs(),
@@ -633,7 +731,7 @@ impl App {
             KeyCode::Char(c @ '1'..='6') => {
                 if let Some(id) = self.selected().map(|r| r.game.id) {
                     let status = Status::ALL[c as usize - '1' as usize];
-                    self.spawn(move |api| Msg::Saved(api.set_status(id, status), "Estado guardado"));
+                    self.spawn(move |api| Msg::Saved(api.set_status(id, status), ("Estado guardado", "Status saved")));
                 }
             }
             KeyCode::Char('n') => {
@@ -699,8 +797,8 @@ impl App {
 
     fn confirmed(&mut self, confirm: Confirm) {
         match confirm {
-            Confirm::RemoveGame(id) => self.spawn(move |api| Msg::Saved(api.remove(id), "Juego quitado de tu lista")),
-            Confirm::DeleteRun(id) => self.spawn(move |api| Msg::Saved(api.delete_playthrough(id), "Partida borrada")),
+            Confirm::RemoveGame(id) => self.spawn(move |api| Msg::Saved(api.remove(id), ("Juego quitado de tu lista", "Game removed from your list"))),
+            Confirm::DeleteRun(id) => self.spawn(move |api| Msg::Saved(api.delete_playthrough(id), ("Partida borrada", "Playthrough deleted"))),
             Confirm::SignOut => {
                 let old = self.api.clone();
                 thread::spawn(move || old.sign_out());
@@ -785,8 +883,25 @@ impl App {
             "notes": form.notes.text().trim(),
             "tagIds": form.selected,
         });
-        self.spawn(move |api| Msg::Saved(api.save_playthrough(game, id, input), "Partida guardada"));
+        self.spawn(move |api| Msg::Saved(api.save_playthrough(game, id, input), ("Partida guardada", "Playthrough saved")));
     }
+}
+
+/// Lowercase and without accents, so that "pokemon" finds "Pokémon".
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' => 'a',
+            'é' | 'è' | 'ê' | 'ë' | 'ē' => 'e',
+            'í' | 'ì' | 'î' | 'ï' | 'ī' => 'i',
+            'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ō' => 'o',
+            'ú' | 'ù' | 'û' | 'ü' | 'ū' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            _ => c,
+        })
+        .collect()
 }
 
 /// Today as YYYY-MM-DD in local time.
@@ -896,5 +1011,33 @@ mod tests {
             draw(&mut app);
             press(&mut app, KeyCode::Char('n'));
         }
+    }
+
+    #[test]
+    fn slash_filters_the_search_results_too() {
+        let mut app = app();
+        app.query = "e".into();
+        app.results = Some(vec![]);
+        app.message(Msg::Found("e".into(), Ok((vec![row(4, "Pokémon Añil", Status::Played, &[]), row(5, "Metroid", Status::Played, &[])], true))));
+        press(&mut app, KeyCode::Char('/'));
+        "pokemon an".chars().for_each(|c| press(&mut app, KeyCode::Char(c)));
+        assert_eq!(names(&app), ["Pokémon Añil"]);
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(names(&app).len(), 2, "Esc clears the filter first");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(names(&app).len(), 3, "then goes back to the library, unfiltered");
+    }
+
+    #[test]
+    fn a_filter_without_matches_becomes_a_search() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('/'));
+        "zelda".chars().for_each(|c| press(&mut app, KeyCode::Char(c)));
+        press(&mut app, KeyCode::Enter);
+        assert!(app.searching && app.prompt.is_none());
+        assert_eq!(app.query, "zelda");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(names(&app).len(), 3);
     }
 }

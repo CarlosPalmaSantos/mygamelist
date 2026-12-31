@@ -11,6 +11,7 @@ import type {
   Tag,
   User,
 } from "@mygamelist/shared";
+import { getLang, messages } from "./i18n.ts";
 
 interface Session {
   /** Empty when the server that hosts the web client is used. */
@@ -58,6 +59,7 @@ async function request<T>(method: string, path: string, body?: unknown, server =
     res = await fetch(`${server}/api${path}`, {
       method,
       headers: {
+        "Accept-Language": getLang(),
         ...(body !== undefined && { "Content-Type": body instanceof Blob ? body.type : "application/json" }),
         ...(token && { Authorization: `Bearer ${token}` }),
       },
@@ -65,14 +67,14 @@ async function request<T>(method: string, path: string, body?: unknown, server =
       signal: AbortSignal.timeout(20_000),
     });
   } catch {
-    throw new ApiError(0, "No se puede conectar con el servidor");
+    throw new ApiError(0, messages().offline);
   }
   if (res.status === 204) return undefined as T;
   const json = await res.json().catch(() => null);
   if (!res.ok || json === null) {
     // Only drop the session if it is still the one that was rejected.
     if (res.status === 401 && token && session?.token === token) setSession(null);
-    throw new ApiError(res.status, json?.error ?? "Respuesta inesperada del servidor");
+    throw new ApiError(res.status, json?.error ?? messages().badResponse);
   }
   return json;
 }
@@ -95,7 +97,8 @@ export const api = {
   },
   changePassword: (current: string, password: string) => request<void>("PUT", "/auth/password", { current, password }),
 
-  serverVersion: async () => (await request<{ version?: string }>("GET", "/health")).version ?? "anterior a la 1.1",
+  /** null for servers older than 1.1, which do not tell. */
+  serverVersion: async () => (await request<{ version?: string }>("GET", "/health")).version ?? null,
 
   library: () => request<LibraryEntry[]>("GET", "/library"),
   search: (q: string) => request<SearchResult>("GET", `/games/search?q=${encodeURIComponent(q)}`),

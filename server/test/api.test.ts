@@ -291,3 +291,17 @@ test("covers of added games", async () => {
   await call("DELETE", `/api/games/${game.id}`, undefined, token);
   assert.equal(db.prepare("SELECT count(*) AS n FROM covers").get()!.n, 0);
 });
+
+test("errors and starting tags follow the client's language", async () => {
+  const { app } = setup();
+  const post = (path: string, body: unknown, lang?: string) =>
+    app.request(path, { method: "POST", body: JSON.stringify(body), headers: lang ? { "Accept-Language": lang } : {} });
+  const error = async (lang?: string) => ((await (await post("/api/auth/login", { username: "x", password: "y" }, lang)).json()) as { error: string }).error;
+  assert.equal(await error(), "Usuario o contraseña incorrectos");
+  assert.equal(await error("es-MX,es;q=0.9,en;q=0.8"), "Usuario o contraseña incorrectos");
+  assert.equal(await error("fr, en-GB;q=0.8"), "Wrong username or password");
+
+  const { token } = (await (await post("/api/auth/register", { username: "ann", password: "password1" }, "en")).json()) as AuthResponse;
+  const tags = (await (await app.request("/api/tags", { headers: { Authorization: `Bearer ${token}` } })).json()) as Tag[];
+  assert.deepEqual(tags.map((t) => t.name), ["Archipelago", "Hard", "Randomized"]);
+});

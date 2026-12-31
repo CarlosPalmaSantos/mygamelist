@@ -3,6 +3,7 @@ import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
+import { useMessages } from "../i18n.ts";
 
 interface Props {
   open: boolean;
@@ -14,12 +15,13 @@ interface Props {
 }
 
 export function ConfirmDialog({ open, title, text, action, onConfirm, onClose }: Props) {
+  const t = useMessages();
   return (
     <Dialog open={open} onClose={onClose}>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>{text}</DialogContent>
       <DialogActions sx={{ p: 2 }}>
-        <Button onClick={onClose}>Cancelar</Button>
+        <Button onClick={onClose}>{t.cancel}</Button>
         <Button
           color="error"
           onClick={() => {

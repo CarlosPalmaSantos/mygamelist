@@ -10,7 +10,9 @@ One server, several users, three clients: web, Android and terminal.
 | `tui/` | Terminal client with covers (Kitty graphics) | Rust, ratatui |
 | `shared/` | Types shared by the server and the web client | TypeScript |
 
-Statuses: Pendiente, Jugando, Pausa, Jugado, Platinado, Abandonado.
+Statuses: Pending, Playing, Paused, Played, Platinum, Dropped.
+
+The three clients are in English and Spanish. They follow the language of the system, until you pick one in Account, or with `F2` in the terminal.
 
 ## Download
 
@@ -63,7 +65,7 @@ Run this in the server's folder, for example from a second Termux session:
 
 It downloads the latest release and restarts the server, keeping `data/` and `.env`.
 Version 1.0.0 does not include it, so download it into that folder once with the `curl` command above.
-The Cuenta page of the web client shows the version the server is running.
+The Account page of the web client shows the version the server is running.
 
 Stop the server before copying `data/` as a backup.
 
@@ -86,14 +88,20 @@ Android 17 asks for access to nearby devices; without it, the app cannot reach a
 
 ## Terminal client
 
-Unpack the download for your system and run it:
+On Arch Linux, install it from [magin-repos](https://github.com/CarlosPalmaSantos/magin-repos) and run `mygamelist`:
+
+```bash
+sudo pacman -Sy mygamelist-tui
+```
+
+Elsewhere, unpack the download for your system and run it:
 
 ```bash
 curl -L https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist-tui-linux-x64.tar.gz | tar xz
 ./mygamelist
 ```
 
-Press `?` for the keys. Covers need a terminal with Kitty graphics, such as Kitty or Ghostty; others get coloured blocks.
+Press `?` for the keys. `/` filters the list on screen, and `b` searches all games. Covers need a terminal with Kitty graphics, such as Kitty or Ghostty; others get coloured blocks.
 
 ## Development
 

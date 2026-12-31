@@ -11,6 +11,7 @@ import useMediaQuery from "@mui/material/useMediaQuery";
 import type { Game } from "@mygamelist/shared";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api.ts";
+import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import { coverUrl } from "./Cover.tsx";
@@ -41,6 +42,7 @@ interface Props {
 }
 
 export function GameDialog({ game, initialName = "", onClose, onSaved, onDeleted }: Props) {
+  const t = useMessages();
   const [name, setName] = useState(game?.name ?? initialName);
   const [releaseDate, setReleaseDate] = useState(game?.releaseDate ?? "");
   const [genres, setGenres] = useState(game?.genres.join(", ") ?? "");
@@ -77,7 +79,7 @@ export function GameDialog({ game, initialName = "", onClose, onSaved, onDeleted
       const blob = await toCover(file);
       setCover({ blob, url: URL.createObjectURL(blob) });
     } catch {
-      toast("No se puede leer esa imagen");
+      toast(t.badImage);
     }
   };
   const preview = cover?.url ?? (game?.cover ? coverUrl(game.cover) : null);
@@ -91,13 +93,13 @@ export function GameDialog({ game, initialName = "", onClose, onSaved, onDeleted
       fullScreen={fullScreen}
       slotProps={{ paper: { sx: fullScreen ? { borderRadius: 0, pt: "var(--safe-top)", pb: "var(--safe-bottom)" } : {} } }}
     >
-      <DialogTitle>{game ? "Editar juego" : "Añadir un juego"}</DialogTitle>
+      <DialogTitle>{game ? t.editGame : t.addGame}</DialogTitle>
       <DialogContent>
         <Stack spacing={2.5} sx={{ pt: 1 }}>
           <Stack direction="row" spacing={2}>
             <Button
               component="label"
-              aria-label="Elegir portada"
+              aria-label={t.chooseCover}
               sx={{
                 width: 120,
                 flexShrink: 0,
@@ -116,7 +118,7 @@ export function GameDialog({ game, initialName = "", onClose, onSaved, onDeleted
               ) : (
                 <>
                   <AddPhotoIcon />
-                  Portada
+                  {t.cover}
                 </>
               )}
               <Box
@@ -128,32 +130,32 @@ export function GameDialog({ game, initialName = "", onClose, onSaved, onDeleted
               />
             </Button>
             <Stack spacing={2.5} sx={{ flex: 1, minWidth: 0 }}>
-              <TextField label="Nombre" required autoFocus value={name} onChange={(e) => setName(e.target.value)} slotProps={{ htmlInput: { maxLength: 200 } }} />
+              <TextField label={t.name} required autoFocus value={name} onChange={(e) => setName(e.target.value)} slotProps={{ htmlInput: { maxLength: 200 } }} />
               <TextField
                 type="date"
-                label="Lanzamiento"
+                label={t.release}
                 value={releaseDate}
                 onChange={(e) => setReleaseDate(e.target.value)}
                 slotProps={{ inputLabel: { shrink: true } }}
               />
             </Stack>
           </Stack>
-          <TextField label="Plataformas" helperText="Separadas por comas" value={platforms} onChange={(e) => setPlatforms(e.target.value)} />
-          <TextField label="Géneros" helperText="Separados por comas" value={genres} onChange={(e) => setGenres(e.target.value)} />
-          <TextField label="Descripción" multiline minRows={3} value={summary} onChange={(e) => setSummary(e.target.value)} slotProps={{ htmlInput: { maxLength: 5000 } }} />
+          <TextField label={t.platforms} helperText={t.platformsHelp} value={platforms} onChange={(e) => setPlatforms(e.target.value)} />
+          <TextField label={t.genres} helperText={t.genresHelp} value={genres} onChange={(e) => setGenres(e.target.value)} />
+          <TextField label={t.summary} multiline minRows={3} value={summary} onChange={(e) => setSummary(e.target.value)} slotProps={{ htmlInput: { maxLength: 5000 } }} />
         </Stack>
       </DialogContent>
       <DialogActions sx={{ p: 2 }}>
-        {game && <Button color="error" disabled={remove.busy} onClick={() => setDeleting(true)} sx={{ mr: "auto" }}>Borrar</Button>}
-        <Button onClick={onClose}>Cancelar</Button>
-        <Button variant="contained" disabled={!name.trim() || save.busy} onClick={() => save.run()}>{game ? "Guardar" : "Añadir"}</Button>
+        {game && <Button color="error" disabled={remove.busy} onClick={() => setDeleting(true)} sx={{ mr: "auto" }}>{t.delete}</Button>}
+        <Button onClick={onClose}>{t.cancel}</Button>
+        <Button variant="contained" disabled={!name.trim() || save.busy} onClick={() => save.run()}>{game ? t.save : t.add}</Button>
       </DialogActions>
       {game && (
         <ConfirmDialog
           open={deleting}
-          title="¿Borrar este juego?"
-          text="Se borrará del servidor, junto con tus partidas y retos de este juego."
-          action="Borrar"
+          title={t.deleteGameTitle}
+          text={t.deleteGameText}
+          action={t.delete}
           onClose={() => setDeleting(false)}
           onConfirm={() => remove.run(game.id)}
         />

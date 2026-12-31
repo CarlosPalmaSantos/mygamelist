@@ -1,12 +1,20 @@
 import BlockIcon from "@mui/icons-material/Block";
+import BookmarkAddIcon from "@mui/icons-material/BookmarkAdd";
 import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import EmojiEventsIcon from "@mui/icons-material/EmojiEvents";
 import PauseCircleIcon from "@mui/icons-material/PauseCircle";
 import ScheduleIcon from "@mui/icons-material/Schedule";
 import SportsEsportsIcon from "@mui/icons-material/SportsEsports";
 import type { SvgIconComponent } from "@mui/icons-material";
-import Box from "@mui/material/Box";
-import { STATUS_LABELS, type Status } from "@mygamelist/shared";
+import ButtonBase from "@mui/material/ButtonBase";
+import ListItemIcon from "@mui/material/ListItemIcon";
+import Menu from "@mui/material/Menu";
+import MenuItem from "@mui/material/MenuItem";
+import { type Game, STATUSES, type Status } from "@mygamelist/shared";
+import { useState } from "react";
+import { api } from "../api.ts";
+import { useMessages } from "../i18n.ts";
+import { useAction } from "../queries.ts";
 
 export const STATUS_ICONS: Record<Status, SvgIconComponent> = {
   pending: ScheduleIcon,
@@ -17,7 +25,7 @@ export const STATUS_ICONS: Record<Status, SvgIconComponent> = {
   dropped: BlockIcon,
 };
 
-/** Readable on the dark badge laid over covers. */
+/** Light tones: text on the dark badge over covers, or the fill behind dark text. */
 const STATUS_COLORS: Record<Status, string> = {
   pending: "#c3c7cf",
   playing: "#7fdc8f",
@@ -27,25 +35,60 @@ const STATUS_COLORS: Record<Status, string> = {
   dropped: "#ffb0a6",
 };
 
-export function StatusBadge({ status }: { status: Status }) {
-  const Icon = STATUS_ICONS[status];
+/** Fills a selected status chip with the colour of its status, in both themes. */
+export const statusFill = (status: Status) => ({
+  "&, &:hover, &.Mui-focusVisible": { bgcolor: STATUS_COLORS[status], color: "#0a0f0e" },
+  "& .MuiChip-icon": { color: "inherit" },
+});
+
+/** Shows a game's status and changes it from a menu, without opening the game. */
+export function StatusButton({ game, status }: { game: Game; status: Status | null }) {
+  const t = useMessages();
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const change = useAction(api.setStatus);
+  const Icon = status ? STATUS_ICONS[status] : BookmarkAddIcon;
   return (
-    <Box
-      sx={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 0.5,
-        px: 1,
-        py: 0.375,
-        borderRadius: 2,
-        bgcolor: "rgba(10, 15, 14, 0.86)",
-        color: STATUS_COLORS[status],
-        fontSize: 12,
-        fontWeight: 600,
-      }}
-    >
-      <Icon sx={{ fontSize: 15 }} />
-      {STATUS_LABELS[status]}
-    </Box>
+    <>
+      <ButtonBase
+        aria-label={status ? `${t.status[status]}. ${t.setStatusOf(game.name)}` : t.setStatusOf(game.name)}
+        aria-haspopup="menu"
+        disabled={change.busy}
+        onClick={(e) => setAnchor(e.currentTarget)}
+        sx={{
+          gap: 0.5,
+          px: 1.25,
+          height: 32,
+          flexShrink: 0,
+          borderRadius: 4,
+          bgcolor: "rgba(10, 15, 14, 0.86)",
+          color: status ? STATUS_COLORS[status] : "#fff",
+          fontSize: 12,
+          fontWeight: 600,
+          "&:hover": { bgcolor: "#0a0f0e" },
+          "&:focus-visible": { outline: "3px solid", outlineColor: "primary.main" },
+        }}
+      >
+        <Icon sx={{ fontSize: 16 }} />
+        {status ? t.status[status] : t.mark}
+      </ButtonBase>
+      <Menu anchorEl={anchor} open={anchor !== null} onClose={() => setAnchor(null)}>
+        {STATUSES.map((s) => {
+          const Item = STATUS_ICONS[s];
+          return (
+            <MenuItem
+              key={s}
+              selected={s === status}
+              onClick={() => {
+                setAnchor(null);
+                if (s !== status) change.run(game.id, s);
+              }}
+            >
+              <ListItemIcon><Item fontSize="small" /></ListItemIcon>
+              {t.status[s]}
+            </MenuItem>
+          );
+        })}
+      </Menu>
+    </>
   );
 }

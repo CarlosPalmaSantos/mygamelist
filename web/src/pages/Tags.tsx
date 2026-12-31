@@ -5,6 +5,7 @@ import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
+import Paper from "@mui/material/Paper";
 import Stack from "@mui/material/Stack";
 import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
@@ -14,36 +15,39 @@ import { useState } from "react";
 import { api } from "../api.ts";
 import { AddTag } from "../components/AddTag.tsx";
 import { Loaded, Page } from "../components/Page.tsx";
+import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
 
 export function TagsPage() {
+  const t = useMessages();
   const tags = useQuery({ queryKey: ["tags"], queryFn: api.tags });
   const library = useQuery({ queryKey: ["library"], queryFn: api.library });
   const [editing, setEditing] = useState<Tag | null>(null);
-  const gameName = (id: number) => library.data?.find((e) => e.game.id === id)?.game.name ?? "Otros juegos";
+  const gameName = (id: number) => library.data?.find((e) => e.game.id === id)?.game.name ?? t.otherGames;
 
-  const chips = (list: Tag[]) => list.map((t) => <Chip key={t.id} label={t.name} variant="outlined" onClick={() => setEditing(t)} />);
+  const chips = (list: Tag[]) => list.map((tag) => <Chip key={tag.id} label={tag.name} variant="outlined" onClick={() => setEditing(tag)} />);
+  const section = { p: { xs: 2, sm: 3 }, borderRadius: 6 };
   const wrap = { display: "flex", flexWrap: "wrap", gap: 1, alignItems: "center" };
 
   return (
     <Page narrow>
-      <Typography variant="h4" component="h1" sx={{ mb: 3 }}>Etiquetas</Typography>
+      <Typography variant="h4" component="h1" sx={{ mb: 3 }}>{t.tags}</Typography>
       <Loaded query={tags}>
         {(all) => {
-          const challenges = Map.groupBy(all.filter((t) => t.gameId !== null), (t) => gameName(t.gameId!));
+          const challenges = Map.groupBy(all.filter((tag) => tag.gameId !== null), (tag) => gameName(tag.gameId!));
           return (
-            <Stack spacing={4}>
-              <Box>
-                <Typography variant="h6" component="h2">Generales</Typography>
-                <Typography color="text.secondary" sx={{ mb: 2 }}>Sirven para las partidas de cualquier juego. Pulsa una para cambiarla.</Typography>
+            <Stack spacing={2}>
+              <Paper component="section" sx={section}>
+                <Typography variant="h6" component="h2">{t.generalTags}</Typography>
+                <Typography color="text.secondary" sx={{ mb: 2 }}>{t.generalTagsHelp}</Typography>
                 <Box sx={wrap}>
-                  {chips(all.filter((t) => t.gameId === null))}
-                  <AddTag label="Nueva etiqueta" gameId={null} />
+                  {chips(all.filter((tag) => tag.gameId === null))}
+                  <AddTag label={t.newTag} gameId={null} />
                 </Box>
-              </Box>
-              <Box>
-                <Typography variant="h6" component="h2">Retos por juego</Typography>
-                <Typography color="text.secondary" sx={{ mb: 2 }}>Se crean al apuntar una partida del juego.</Typography>
+              </Paper>
+              <Paper component="section" sx={section}>
+                <Typography variant="h6" component="h2">{t.challenges}</Typography>
+                <Typography color="text.secondary" sx={{ mb: 2 }}>{t.challengesHelp}</Typography>
                 <Stack spacing={2}>
                   {[...challenges].map(([name, list]) => (
                     <Box key={name}>
@@ -52,7 +56,7 @@ export function TagsPage() {
                     </Box>
                   ))}
                 </Stack>
-              </Box>
+              </Paper>
             </Stack>
           );
         }}
@@ -63,20 +67,21 @@ export function TagsPage() {
 }
 
 function EditTag({ tag, onClose }: { tag: Tag; onClose(): void }) {
+  const t = useMessages();
   const [name, setName] = useState(tag.name);
   const rename = useAction(api.renameTag, onClose);
   const remove = useAction(api.deleteTag, onClose);
   return (
     <Dialog open onClose={onClose} fullWidth maxWidth="xs">
-      <DialogTitle>Editar etiqueta</DialogTitle>
+      <DialogTitle>{t.editTag}</DialogTitle>
       <DialogContent>
-        <TextField fullWidth autoFocus label="Nombre" value={name} onChange={(e) => setName(e.target.value)} sx={{ mt: 1 }} slotProps={{ htmlInput: { maxLength: 60 } }} />
-        <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>Si la borras, se quitará de todas las partidas que la usan.</Typography>
+        <TextField fullWidth autoFocus label={t.name} value={name} onChange={(e) => setName(e.target.value)} sx={{ mt: 1 }} slotProps={{ htmlInput: { maxLength: 60 } }} />
+        <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>{t.deleteTagHelp}</Typography>
       </DialogContent>
       <DialogActions sx={{ p: 2 }}>
-        <Button color="error" disabled={remove.busy} onClick={() => remove.run(tag.id)} sx={{ mr: "auto" }}>Borrar</Button>
-        <Button onClick={onClose}>Cancelar</Button>
-        <Button variant="contained" disabled={!name.trim() || rename.busy} onClick={() => rename.run(tag.id, name)}>Guardar</Button>
+        <Button color="error" disabled={remove.busy} onClick={() => remove.run(tag.id)} sx={{ mr: "auto" }}>{t.delete}</Button>
+        <Button onClick={onClose}>{t.cancel}</Button>
+        <Button variant="contained" disabled={!name.trim() || rename.busy} onClick={() => rename.run(tag.id, name)}>{t.save}</Button>
       </DialogActions>
     </Dialog>
   );

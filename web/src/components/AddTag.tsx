@@ -5,9 +5,11 @@ import TextField from "@mui/material/TextField";
 import type { Tag } from "@mygamelist/shared";
 import { useState } from "react";
 import { api } from "../api.ts";
+import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
 
 export function AddTag({ label, gameId, onAdded }: { label: string; gameId: number | null; onAdded?(tag: Tag): void }) {
+  const t = useMessages();
   const [name, setName] = useState("");
   const add = useAction(api.addTag, (tag) => {
     setName("");
@@ -31,7 +33,7 @@ export function AddTag({ label, gameId, onAdded }: { label: string; gameId: numb
         input: {
           endAdornment: (
             <InputAdornment position="end">
-              <IconButton edge="end" size="small" aria-label="Añadir" disabled={!name.trim() || add.busy} onClick={submit}>
+              <IconButton edge="end" size="small" aria-label={t.add} disabled={!name.trim() || add.busy} onClick={submit}>
                 <AddIcon />
               </IconButton>
             </InputAdornment>

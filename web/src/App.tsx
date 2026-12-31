@@ -9,6 +9,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useSyncExternalStore } from "react";
 import { Link, Navigate, Route, Routes, useLocation, useNavigationType } from "react-router";
 import { getSession, onSessionChange } from "./api.ts";
+import { useMessages } from "./i18n.ts";
 import { styleSystemBars } from "./native.ts";
 import { AccountPage } from "./pages/Account.tsx";
 import { GamePage } from "./pages/Game.tsx";
@@ -18,11 +19,11 @@ import { SearchPage } from "./pages/Search.tsx";
 import { TagsPage } from "./pages/Tags.tsx";
 
 const NAV = [
-  { to: "/", label: "Mis juegos", Icon: ViewModuleIcon },
-  { to: "/search", label: "Buscar", Icon: SearchIcon },
-  { to: "/tags", label: "Etiquetas", Icon: LocalOfferIcon },
-  { to: "/account", label: "Cuenta", Icon: PersonIcon },
-];
+  { to: "/", label: "library", Icon: ViewModuleIcon },
+  { to: "/search", label: "search", Icon: SearchIcon },
+  { to: "/tags", label: "tags", Icon: LocalOfferIcon },
+  { to: "/account", label: "account", Icon: PersonIcon },
+] as const;
 
 export function App() {
   const session = useSyncExternalStore(onSessionChange, getSession);
@@ -50,7 +51,7 @@ export function App() {
   return (
     <Box sx={{ display: "flex", minHeight: "100dvh" }}>
       <NavBar pathname={pathname} />
-      <Box sx={{ flex: 1, minWidth: 0, pt: "var(--safe-top)", pb: { xs: "calc(80px + var(--safe-bottom))", md: 0 } }}>
+      <Box sx={{ flex: 1, minWidth: 0, position: "relative", zIndex: 0, pt: "var(--safe-top)", pb: { xs: "calc(80px + var(--safe-bottom))", md: 0 } }}>
         <Routes>
           <Route path="/" element={<LibraryPage />} />
           <Route path="/search" element={<SearchPage />} />
@@ -66,6 +67,7 @@ export function App() {
 
 /** Material 3 navigation: a bottom bar on phones, a rail on larger screens. */
 function NavBar({ pathname }: { pathname: string }) {
+  const t = useMessages();
   return (
     <Box
       component="nav"
@@ -81,9 +83,10 @@ function NavBar({ pathname }: { pathname: string }) {
         flexDirection: { md: "column" },
         justifyContent: { xs: "space-around", md: "flex-start" },
         gap: { md: 1.5 },
-        pt: { md: 4 },
+        pt: { md: 3 },
       }}
     >
+      <Box component="img" src="/icon.svg" alt="" sx={{ display: { xs: "none", md: "block" }, width: 48, height: 48, mx: "auto", mb: 1 }} />
       {NAV.map(({ to, label, Icon }) => {
         const active = pathname === to;
         return (
@@ -118,7 +121,7 @@ function NavBar({ pathname }: { pathname: string }) {
             >
               <Icon />
             </Box>
-            {label}
+            {t[label]}
           </ButtonBase>
         );
       })}

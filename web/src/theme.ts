@@ -37,6 +37,8 @@ export const theme = createTheme({
     MuiButton: { defaultProps: { disableElevation: true }, styleOverrides: { root: { borderRadius: 20, minHeight: 40, paddingInline: 20 } } },
     MuiPaper: { defaultProps: { elevation: 0 }, styleOverrides: { root: { backgroundImage: "none" } } },
     MuiDialog: { styleOverrides: { paper: { borderRadius: 28 } } },
+    MuiMenu: { styleOverrides: { paper: { borderRadius: 16 } } },
+    MuiToggleButton: { styleOverrides: { root: { textTransform: "none", paddingInline: 16 } } },
     MuiChip: { styleOverrides: { root: { borderRadius: 8, fontWeight: 500 } } },
   },
 });

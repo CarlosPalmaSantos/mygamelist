@@ -3,17 +3,42 @@
 export const STATUSES = ["pending", "playing", "paused", "played", "platinum", "dropped"] as const;
 export type Status = (typeof STATUSES)[number];
 
-export const STATUS_LABELS: Record<Status, string> = {
-  pending: "Pendiente",
-  playing: "Jugando",
-  paused: "Pausa",
-  played: "Jugado",
-  platinum: "Platinado",
-  dropped: "Abandonado",
+export const LANGS = ["es", "en"] as const;
+export type Lang = (typeof LANGS)[number];
+
+export const STATUS_LABELS: Record<Lang, Record<Status, string>> = {
+  es: {
+    pending: "Pendiente",
+    playing: "Jugando",
+    paused: "Pausa",
+    played: "Jugado",
+    platinum: "Platinado",
+    dropped: "Abandonado",
+  },
+  en: {
+    pending: "Pending",
+    playing: "Playing",
+    paused: "Paused",
+    played: "Played",
+    platinum: "Platinum",
+    dropped: "Dropped",
+  },
 };
 
-/** General tags every new user starts with. */
-export const DEFAULT_TAGS = ["Randomizado", "Archipelago", "Difícil"];
+/** General tags every new user starts with, in the language they sign up in. */
+export const DEFAULT_TAGS: Record<Lang, string[]> = {
+  es: ["Randomizado", "Archipelago", "Difícil"],
+  en: ["Randomized", "Archipelago", "Hard"],
+};
+
+/** Picks the first supported language of a list such as navigator.languages or Accept-Language. */
+export function pickLang(wanted: readonly string[], fallback: Lang): Lang {
+  for (const tag of wanted) {
+    const lang = LANGS.find((l) => tag.trim().toLowerCase().startsWith(l));
+    if (lang) return lang;
+  }
+  return fallback;
+}
 
 export interface User {
   id: number;

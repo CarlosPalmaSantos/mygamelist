@@ -1,3 +1,4 @@
+import EventAvailableIcon from "@mui/icons-material/EventAvailable";
 import Box from "@mui/material/Box";
 import Button from "@mui/material/Button";
 import Chip from "@mui/material/Chip";
@@ -12,6 +13,7 @@ import useMediaQuery from "@mui/material/useMediaQuery";
 import type { GameDetail, Playthrough, Tag } from "@mygamelist/shared";
 import { useState } from "react";
 import { api } from "../api.ts";
+import { useMessages } from "../i18n.ts";
 import { useAction } from "../queries.ts";
 import { AddTag } from "./AddTag.tsx";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
@@ -26,6 +28,7 @@ interface Props {
 }
 
 export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
+  const t = useMessages();
   const { game, availableTags, playthroughs } = detail;
   const [startedAt, setStartedAt] = useState(playthrough ? (playthrough.startedAt ?? "") : today());
   const [finishedAt, setFinishedAt] = useState(playthrough?.finishedAt ?? "");
@@ -49,14 +52,14 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
     <Box>
       <Typography component="h3" variant="subtitle2" sx={{ mb: 1 }}>{title}</Typography>
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, alignItems: "center" }}>
-        {tags.map((t) => (
+        {tags.map((tag) => (
           <Chip
-            key={t.id}
-            label={t.name}
-            aria-pressed={tagIds.has(t.id)}
-            color={tagIds.has(t.id) ? "primary" : "default"}
-            variant={tagIds.has(t.id) ? "filled" : "outlined"}
-            onClick={() => toggle(t.id)}
+            key={tag.id}
+            label={tag.name}
+            aria-pressed={tagIds.has(tag.id)}
+            color={tagIds.has(tag.id) ? "primary" : "default"}
+            variant={tagIds.has(tag.id) ? "filled" : "outlined"}
+            onClick={() => toggle(tag.id)}
           />
         ))}
         <AddTag label={label} gameId={gameId} onAdded={select} />
@@ -74,7 +77,7 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
       slotProps={{ paper: { sx: fullScreen ? { borderRadius: 0, pt: "var(--safe-top)", pb: "var(--safe-bottom)" } : {} } }}
     >
       <DialogTitle>
-        {playthrough ? "Editar partida" : playthroughs.length ? "Nueva rejugada" : "Nueva partida"}
+        {playthrough ? t.editRun : playthroughs.length ? t.newReplay : t.newRun}
         <Typography color="text.secondary">{game.name}</Typography>
       </DialogTitle>
       <DialogContent>
@@ -83,7 +86,7 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
             <TextField
               fullWidth
               type="date"
-              label="Empezada"
+              label={t.started}
               value={startedAt}
               onChange={(e) => setStartedAt(e.target.value)}
               slotProps={{ inputLabel: { shrink: true } }}
@@ -91,18 +94,23 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
             <TextField
               fullWidth
               type="date"
-              label="Terminada"
+              label={t.finished}
               value={finishedAt}
               error={badOrder}
-              helperText={badOrder ? "Es anterior al inicio" : "Vacía si sigue en curso"}
+              helperText={badOrder ? t.badOrder : t.finishedHelp}
               onChange={(e) => setFinishedAt(e.target.value)}
               slotProps={{ inputLabel: { shrink: true } }}
             />
           </Stack>
-          {tagSection(`Retos de ${game.name}`, availableTags.filter((t) => t.gameId !== null), game.id, "Nuevo reto")}
-          {tagSection("Etiquetas", availableTags.filter((t) => t.gameId === null), null, "Nueva etiqueta")}
+          {!finishedAt && (
+            <Button startIcon={<EventAvailableIcon />} onClick={() => setFinishedAt(today())} sx={{ alignSelf: "flex-start", mt: "8px !important" }}>
+              {t.finishedToday}
+            </Button>
+          )}
+          {tagSection(t.challengesOf(game.name), availableTags.filter((x) => x.gameId !== null), game.id, t.newChallenge)}
+          {tagSection(t.tags, availableTags.filter((x) => x.gameId === null), null, t.newTag)}
           <TextField
-            label="Notas"
+            label={t.notes}
             multiline
             minRows={2}
             value={notes}
@@ -113,9 +121,9 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
       </DialogContent>
       <DialogActions sx={{ p: 2 }}>
         {playthrough && (
-          <Button color="error" onClick={() => setDeleting(true)} sx={{ mr: "auto" }}>Borrar</Button>
+          <Button color="error" onClick={() => setDeleting(true)} sx={{ mr: "auto" }}>{t.delete}</Button>
         )}
-        <Button onClick={onClose}>Cancelar</Button>
+        <Button onClick={onClose}>{t.cancel}</Button>
         <Button
           variant="contained"
           disabled={badOrder || save.busy}
@@ -128,15 +136,15 @@ export function PlaythroughDialog({ detail, playthrough, onClose }: Props) {
             })
           }
         >
-          Guardar
+          {t.save}
         </Button>
       </DialogActions>
       {playthrough && (
         <ConfirmDialog
           open={deleting}
-          title="¿Borrar esta partida?"
-          text="Se perderán sus fechas, etiquetas y notas."
-          action="Borrar"
+          title={t.deleteRunTitle}
+          text={t.deleteRunText}
+          action={t.delete}
           onClose={() => setDeleting(false)}
           onConfirm={() => remove.run(playthrough.id)}
         />
