@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@12.16.1",
   "engines": {
     "node": ">=24"
   },
@@ -15,7 +16,8 @@
     "typecheck": "pnpm -r typecheck",
     "release": "pnpm build && node scripts/release.mjs",
     "tui": "cargo run --release --manifest-path tui/Cargo.toml",
-    "android": "node scripts/android.mjs"
+    "android": "node scripts/android.mjs",
+    "android:key": "node scripts/android-key.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

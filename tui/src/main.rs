@@ -17,8 +17,10 @@ use ratatui_image::picker::Picker;
 use crate::{api::Session, app::App};
 
 fn main() -> io::Result<()> {
+    // Release builds take the version from the git tag.
+    let version = option_env!("MYGAMELIST_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"));
     if std::env::args().len() > 1 {
-        println!("mygamelist {}\nCliente de terminal. Ábrelo sin argumentos y pulsa ? para ver las teclas.", env!("CARGO_PKG_VERSION"));
+        println!("mygamelist {version}\nCliente de terminal. Ábrelo sin argumentos y pulsa ? para ver las teclas.");
         return Ok(());
     }
     let terminal = ratatui::init();
