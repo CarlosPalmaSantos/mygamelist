@@ -68,6 +68,8 @@ pub struct Playthrough {
 #[serde(rename_all = "camelCase")]
 pub struct GameDetail {
     pub game: Game,
+    /// True when the user added this game.
+    pub editable: bool,
     pub status: Option<Status>,
     pub playthroughs: Vec<Playthrough>,
     pub available_tags: Vec<Tag>,
@@ -231,6 +233,14 @@ impl Api {
         self.request("GET", &format!("/games/{id}"), None)
     }
 
+    /// Adds a game, or changes one the user added.
+    pub fn save_game(&self, id: Option<i64>, input: Value) -> Result<Game> {
+        match id {
+            None => self.request("POST", "/games", Some(input)),
+            Some(id) => self.request("PATCH", &format!("/games/{id}"), Some(input)),
+        }
+    }
+
     pub fn set_status(&self, id: i64, status: Status) -> Result<()> {
         self.request("PUT", &format!("/library/{id}"), Some(json!({ "status": status })))
     }
@@ -255,8 +265,13 @@ impl Api {
         self.request("POST", "/tags", Some(json!({ "name": name, "gameId": game })))
     }
 
-    pub fn cover(&self, image_id: &str) -> Option<image::DynamicImage> {
-        let url = format!("https://images.igdb.com/igdb/image/upload/t_cover_big/{}.jpg", encode(image_id));
+    /// Added games keep their cover on the server; the rest come from IGDB.
+    pub fn cover(&self, cover: &str) -> Option<image::DynamicImage> {
+        let url = if cover.starts_with('/') {
+            format!("{}{cover}", self.session.server)
+        } else {
+            format!("https://images.igdb.com/igdb/image/upload/t_cover_big/{}.jpg", encode(cover))
+        };
         let mut res = self.agent.get(&url).call().ok()?;
         image::load_from_memory(&res.body_mut().read_to_vec().ok()?).ok()
     }

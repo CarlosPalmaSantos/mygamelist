@@ -1,8 +1,11 @@
 import SportsEsportsIcon from "@mui/icons-material/SportsEsports";
 import Box from "@mui/material/Box";
 import type { Game } from "@mygamelist/shared";
+import { getSession } from "../api.ts";
 
-const url = (size: string, id: string) => `https://images.igdb.com/igdb/image/upload/t_${size}/${id}.jpg`;
+/** Added games keep their cover on the server; the rest come from IGDB. */
+export const coverUrl = (cover: string, size = "cover_big") =>
+  cover.startsWith("/") ? `${getSession()?.server ?? ""}${cover}` : `https://images.igdb.com/igdb/image/upload/t_${size}/${cover}.jpg`;
 
 export function Cover({ game, radius = 4 }: { game: Game; radius?: number }) {
   return (
@@ -21,8 +24,8 @@ export function Cover({ game, radius = 4 }: { game: Game; radius?: number }) {
       {game.cover ? (
         <Box
           component="img"
-          src={url("cover_big", game.cover)}
-          srcSet={`${url("cover_big", game.cover)} 1x, ${url("cover_big_2x", game.cover)} 2x`}
+          src={coverUrl(game.cover)}
+          srcSet={`${coverUrl(game.cover)} 1x, ${coverUrl(game.cover, "cover_big_2x")} 2x`}
           alt=""
           loading="lazy"
           decoding="async"

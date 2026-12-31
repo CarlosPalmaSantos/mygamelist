@@ -9,7 +9,7 @@ use ratatui_image::{Resize, StatefulImage};
 
 use crate::{
     api::{Playthrough, Status},
-    app::{App, Confirm, Field, Focus, Form, Login, Prompt},
+    app::{App, Confirm, Field, Focus, Form, GameForm, Login, Prompt},
     input::Input,
 };
 
@@ -61,6 +61,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(form) = &app.form {
         draw_form(frame, form, app.notice.as_ref());
     }
+    if let Some(form) = &app.game_form {
+        draw_game_form(frame, form, app.notice.as_ref());
+    }
     if let Some(confirm) = app.confirm {
         draw_confirm(frame, app, confirm);
     }
@@ -103,7 +106,7 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
 fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let filter = app.filter.text();
     let title = match (&app.results, filter.is_empty()) {
-        (Some(_), _) => " IGDB ".into(),
+        (Some(_), _) => " Búsqueda ".into(),
         (None, true) => " Mis juegos ".into(),
         (None, false) => format!(" Mis juegos · {filter} "),
     };
@@ -111,7 +114,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows = app.rows();
     if rows.is_empty() {
         let text = match (&app.results, app.loaded, app.library.is_empty()) {
-            (Some(_), ..) => "",
+            (Some(_), ..) => "¿No está? Pulsa a para añadirlo a mano.",
             (None, false, _) => "Cargando…",
             (None, true, true) => "Aún no has marcado ningún juego.\nPulsa b para buscar uno.",
             (None, true, false) => "Ningún juego coincide.",
@@ -204,7 +207,7 @@ fn draw_bottom(frame: &mut Frame, app: &App, area: Rect) {
     if let Some(prompt) = app.prompt {
         let (label, input) = match prompt {
             Prompt::Filter => ("Filtrar por nombre o etiqueta: ", &app.filter),
-            Prompt::Search => ("Buscar en IGDB: ", &app.search),
+            Prompt::Search => ("Buscar un juego: ", &app.search),
         };
         let mut spans = vec![label.fg(ACCENT).bold()];
         spans.extend(input_spans(input, true, false));
@@ -216,7 +219,7 @@ fn draw_bottom(frame: &mut Frame, app: &App, area: Rect) {
         let keys = if app.focus == Focus::Runs {
             "Enter editar · n nueva · x borrar · Esc volver · ? ayuda"
         } else {
-            "b buscar · 1-6 estado · n partida · Enter partidas · / filtrar · ? ayuda · q salir"
+            "b buscar · a añadir · 1-6 estado · n partida · Enter partidas · / filtrar · ? ayuda · q salir"
         };
         frame.render_widget(keys.dark_gray(), area);
     }
@@ -234,7 +237,7 @@ fn input_spans(input: &Input, focused: bool, secret: bool) -> Vec<Span<'static>>
 }
 
 fn field_line(label: &str, input: &Input, focused: bool, secret: bool) -> Line<'static> {
-    let label = Span::styled(format!("{label:<12}"), if focused { Style::new().fg(ACCENT).bold() } else { Style::new().dark_gray() });
+    let label = Span::styled(format!("{label:<13}"), if focused { Style::new().fg(ACCENT).bold() } else { Style::new().dark_gray() });
     let mut spans = vec![label];
     spans.extend(input_spans(input, focused, secret));
     Line::from(spans)
@@ -287,7 +290,7 @@ fn draw_form(frame: &mut Frame, form: &Form, notice: Option<&(String, bool)>) {
     let mut lines = vec![
         field_line("Empezada", &form.started, focused(Field::Started), false),
         field_line("Terminada", &form.finished, focused(Field::Finished), false),
-        "            AAAA-MM-DD, o vacía".dark_gray().into(),
+        "             AAAA-MM-DD, o vacía".dark_gray().into(),
         Line::default(),
         Line::from("Retos de este juego").bold(),
         tags(true),
@@ -299,31 +302,60 @@ fn draw_form(frame: &mut Frame, form: &Form, notice: Option<&(String, bool)>) {
         Line::default(),
         Line::from("Notas").style(if focused(Field::Notes) { Style::new().fg(ACCENT).bold() } else { Style::new().bold() }),
     ];
-    if focused(Field::Notes) {
-        let (before, at, after) = form.notes.split();
-        // The cursor may sit on a line break, which has no cell of its own.
-        let (under, after) = match at {
-            Some('\n') => (" ".to_owned(), format!("\n{after}")),
-            Some(c) => (c.to_string(), after),
-            None => (" ".to_owned(), after),
-        };
-        let mut before: Vec<Line> = before.split('\n').map(|l| Line::from(l.to_owned())).collect();
-        let mut after = after.split('\n').map(str::to_owned);
-        if let Some(line) = before.last_mut() {
-            line.push_span(under.reversed());
-            line.push_span(after.next().unwrap_or_default());
-        }
-        lines.extend(before);
-        lines.extend(after.map(Line::from));
-    } else {
-        lines.extend(Text::from(form.notes.text()));
-    }
+    lines.extend(multiline(&form.notes, focused(Field::Notes)));
 
     let [body, foot] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
     let foot_line = match notice {
         Some((text, true)) => Line::from(text.clone()).red(),
         _ => "Tab campo · Espacio marcar · Enter añadir · Ctrl+S guardar · Esc cancelar".dark_gray().into(),
+    };
+    frame.render_widget(foot_line, foot);
+}
+
+/// A text field that spans several lines.
+fn multiline(input: &Input, focused: bool) -> Vec<Line<'static>> {
+    if !focused {
+        return Text::from(input.text()).lines;
+    }
+    let (before, at, after) = input.split();
+    // The cursor may sit on a line break, which has no cell of its own.
+    let (under, after) = match at {
+        Some('\n') => (" ".to_owned(), format!("\n{after}")),
+        Some(c) => (c.to_string(), after),
+        None => (" ".to_owned(), after),
+    };
+    let mut lines: Vec<Line> = before.split('\n').map(|l| Line::from(l.to_owned())).collect();
+    let mut after = after.split('\n').map(str::to_owned);
+    if let Some(line) = lines.last_mut() {
+        line.push_span(under.reversed());
+        line.push_span(after.next().unwrap_or_default());
+    }
+    lines.extend(after.map(Line::from));
+    lines
+}
+
+fn draw_game_form(frame: &mut Frame, form: &GameForm, notice: Option<&(String, bool)>) {
+    let area = popup(frame, 76, 18);
+    let block = panel(if form.id.is_some() { " Editar juego " } else { " Añadir un juego " }, true);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [body, foot] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1)]).areas(inner);
+
+    let [short @ .., summary] = &form.fields;
+    let last = short.len();
+    let mut lines: Vec<Line> =
+        short.iter().enumerate().map(|(i, input)| field_line(GameForm::LABELS[i], input, form.focus == i, false)).collect();
+    lines.push("Fecha AAAA-MM-DD. Plataformas y géneros, separados por comas.".dark_gray().into());
+    lines.push(Line::default());
+    let style = if form.focus == last { Style::new().fg(ACCENT).bold() } else { Style::new().bold() };
+    lines.push(Line::from(GameForm::LABELS[last]).style(style));
+    lines.extend(multiline(summary, form.focus == last));
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+
+    let foot_line = match notice {
+        Some((text, true)) => Line::from(text.clone()).red(),
+        _ => "Tab campo · Ctrl+S guardar · Esc cancelar · la portada se pone en la web".dark_gray().into(),
     };
     frame.render_widget(foot_line, foot);
 }
@@ -348,7 +380,9 @@ fn draw_help(frame: &mut Frame) {
     key("↑ ↓  j k", "moverse por la lista");
     key("← →  Tab", "cambiar de estado");
     key("/", "filtrar por nombre o etiqueta");
-    key("b", "buscar un juego en IGDB");
+    key("b", "buscar un juego");
+    key("a", "añadir un juego que no está en IGDB");
+    key("e", "editar un juego añadido por ti");
     for (i, s) in Status::ALL.into_iter().enumerate() {
         key(&(i + 1).to_string(), &format!("marcar como {}", s.label()));
     }

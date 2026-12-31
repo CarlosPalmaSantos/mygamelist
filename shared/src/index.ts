@@ -25,17 +25,26 @@ export interface AuthResponse {
   user: User;
 }
 
-/** Game data as synced from IGDB. `id` is the IGDB id. */
+/** A game synced from IGDB, or added by a user. `id` is the IGDB id, or negative for added games. */
 export interface Game {
   id: number;
   name: string;
   summary: string | null;
-  /** IGDB image id, used to build image URLs. */
+  /** IGDB image id, or for added games a path on the server starting with "/". */
   cover: string | null;
   /** YYYY-MM-DD */
   releaseDate: string | null;
   genres: string[];
   platforms: string[];
+}
+
+/** Fields of a game added by a user. */
+export interface GameInput {
+  name?: string;
+  summary?: string | null;
+  releaseDate?: string | null;
+  genres?: string[];
+  platforms?: string[];
 }
 
 /** `gameId === null` is a general tag; otherwise a challenge of that game. */
@@ -74,6 +83,8 @@ export interface LibraryEntry {
 
 export interface GameDetail {
   game: Game;
+  /** True when the user added this game, so they can edit or delete it. */
+  editable: boolean;
   /** null when the game is not in the user's list. */
   status: Status | null;
   /** Oldest first. */

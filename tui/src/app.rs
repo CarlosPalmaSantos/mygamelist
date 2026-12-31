@@ -15,7 +15,7 @@ use ratatui_image::{picker::Picker, protocol::StatefulProtocol};
 use serde_json::json;
 
 use crate::{
-    api::{Api, Error, GameDetail, Playthrough, Result, Row, Session, Status, Tag},
+    api::{Api, Error, Game, GameDetail, Playthrough, Result, Row, Session, Status, Tag},
     input::Input,
 };
 
@@ -30,6 +30,8 @@ pub enum Msg {
     Detail(i64, Result<GameDetail>),
     Cover(String, Option<image::DynamicImage>),
     TagAdded(Result<Tag>),
+    /// A game was added (`true`) or edited.
+    GameSaved(Result<Game>, bool),
     /// A change was saved, or failed; the text is shown on success.
     Saved(Result<()>, &'static str),
 }
@@ -131,6 +133,34 @@ impl Form {
     }
 }
 
+/// Adds a game that IGDB does not have, or edits one the user added.
+pub struct GameForm {
+    pub id: Option<i64>,
+    /// In the order of `GameForm::LABELS`.
+    pub fields: [Input; 5],
+    pub focus: usize,
+    pub busy: bool,
+}
+
+impl GameForm {
+    pub const LABELS: [&str; 5] = ["Nombre", "Lanzamiento", "Plataformas", "Géneros", "Descripción"];
+    const SUMMARY: usize = 4;
+
+    fn new(name: &str, game: Option<&Game>) -> Self {
+        let fields = match game {
+            Some(g) => [
+                Input::new(&g.name),
+                Input::new(g.release_date.as_deref().unwrap_or("")),
+                Input::new(&g.platforms.join(", ")),
+                Input::new(&g.genres.join(", ")),
+                Input::new(g.summary.as_deref().unwrap_or("")),
+            ],
+            None => [Input::new(name), Input::default(), Input::default(), Input::default(), Input::default()],
+        };
+        Self { id: game.map(|g| g.id), fields, focus: 0, busy: false }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum Confirm {
     RemoveGame(i64),
@@ -159,6 +189,7 @@ pub struct App {
     wanted: Option<(i64, Instant)>,
     pub covers: HashMap<String, Option<StatefulProtocol>>,
     pub form: Option<Form>,
+    pub game_form: Option<GameForm>,
     pub confirm: Option<Confirm>,
     pub help: bool,
     /// Text for the bottom line, and whether it is an error.
@@ -187,6 +218,7 @@ impl App {
             wanted: None,
             covers: HashMap::new(),
             form: None,
+            game_form: None,
             confirm: None,
             help: false,
             notice: None,
@@ -220,6 +252,7 @@ impl App {
         self.detail = None;
         self.wanted = None;
         self.form = None;
+        self.game_form = None;
         self.confirm = None;
         self.focus = Focus::List;
     }
@@ -405,6 +438,30 @@ impl App {
                     }
                 }
             }
+            Msg::GameSaved(Ok(game), added) => {
+                self.game_form = None;
+                let id = game.id;
+                if added {
+                    // Shown on its own, ready to be given a status.
+                    self.search = Input::new(&game.name);
+                    self.results = Some(vec![Row { game, status: None, playthroughs: 0, tags: vec![] }]);
+                    self.select(0);
+                    self.notice = Some(("Juego añadido: pulsa 1-6 para marcarlo".into(), false));
+                } else {
+                    if let Some(hit) = self.results.iter_mut().flatten().find(|r| r.game.id == id) {
+                        hit.game = game;
+                    }
+                    self.notice = Some(("Juego guardado".into(), false));
+                    self.reload();
+                    self.load_detail(id);
+                }
+            }
+            Msg::GameSaved(Err(e), _) => {
+                if let Some(form) = &mut self.game_form {
+                    form.busy = false;
+                }
+                self.error(e);
+            }
             Msg::Saved(Ok(()), text) => {
                 self.form = None;
                 self.notice = Some((text.into(), false));
@@ -440,6 +497,8 @@ impl App {
             if let Some(input) = form.input() {
                 input.paste(text, multiline);
             }
+        } else if let Some(form) = &mut self.game_form {
+            form.fields[form.focus].paste(text, form.focus == GameForm::SUMMARY);
         } else if let Some(prompt) = self.prompt {
             let input = if prompt == Prompt::Search { &mut self.search } else { &mut self.filter };
             input.paste(text, false);
@@ -462,6 +521,8 @@ impl App {
             self.help = false;
         } else if self.form.is_some() {
             self.form_key(key);
+        } else if self.game_form.is_some() {
+            self.game_form_key(key);
         } else if let Some(prompt) = self.prompt {
             self.prompt_key(prompt, key);
         } else {
@@ -543,6 +604,16 @@ impl App {
                 self.search = Input::default();
                 self.prompt = Some(Prompt::Search);
             }
+            KeyCode::Char('a') => {
+                // After a search with no luck, start from what was searched.
+                let name = if self.results.is_some() { self.search.text() } else { String::new() };
+                self.game_form = Some(GameForm::new(&name, None));
+            }
+            KeyCode::Char('e') => match self.current() {
+                Some(d) if d.editable => self.game_form = Some(GameForm::new("", Some(&d.game))),
+                Some(_) => self.notice = Some(("Solo puedes editar los juegos que has añadido tú".into(), true)),
+                None => {}
+            },
             KeyCode::Char('/') if self.results.is_none() => self.prompt = Some(Prompt::Filter),
             KeyCode::Esc if self.focus == Focus::Runs => self.leave_runs(),
             KeyCode::Esc if self.results.is_some() => self.close_search(),
@@ -675,6 +746,35 @@ impl App {
         }
     }
 
+    fn game_form_key(&mut self, key: KeyEvent) {
+        let Some(form) = &mut self.game_form else { return };
+        let count = form.fields.len();
+        match key.code {
+            KeyCode::Esc => self.game_form = None,
+            KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if form.busy {
+                    return;
+                }
+                form.busy = true;
+                let id = form.id;
+                let [name, date, platforms, genres, summary] = form.fields.each_ref().map(Input::text);
+                let list = |text: String| text.split(',').map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+                let input = json!({
+                    "name": name,
+                    "releaseDate": date.trim(),
+                    "platforms": list(platforms),
+                    "genres": list(genres),
+                    "summary": summary,
+                });
+                self.spawn(move |api| Msg::GameSaved(api.save_game(id, input), id.is_none()));
+            }
+            KeyCode::Enter if form.focus == GameForm::SUMMARY => form.fields[form.focus].insert('\n'),
+            KeyCode::Tab | KeyCode::Down | KeyCode::Enter => form.focus = (form.focus + 1) % count,
+            KeyCode::BackTab | KeyCode::Up => form.focus = (form.focus + count - 1) % count,
+            _ => form.fields[form.focus].key(key),
+        }
+    }
+
     fn save_form(&mut self) {
         let Some(form) = self.form.as_mut().filter(|f| !f.busy) else { return };
         form.busy = true;
@@ -718,7 +818,7 @@ mod tests {
 
     fn detail(id: i64) -> GameDetail {
         let game = row(id, "x", Status::Played, &[]).game;
-        GameDetail { game, status: None, playthroughs: vec![], available_tags: vec![] }
+        GameDetail { game, editable: false, status: None, playthroughs: vec![], available_tags: vec![] }
     }
 
     fn app() -> App {
@@ -786,6 +886,10 @@ mod tests {
             press(&mut app, KeyCode::Esc);
             press(&mut app, KeyCode::Char('n'));
             assert!(app.form.is_some());
+            draw(&mut app);
+            press(&mut app, KeyCode::Esc);
+            press(&mut app, KeyCode::Char('a'));
+            assert!(app.game_form.is_some());
             draw(&mut app);
             press(&mut app, KeyCode::Esc);
             press(&mut app, KeyCode::Char('x'));

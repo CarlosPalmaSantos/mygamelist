@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   type AuthResponse,
   DEFAULT_TAGS,
+  type Game,
   type GameDetail,
   type LibraryEntry,
   type Playthrough,
@@ -18,7 +19,7 @@ import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { DUMMY_HASH, hashPassword, hashToken, LoginLimiter, newToken, verifyPassword } from "./auth.ts";
 import { transaction } from "./db.ts";
-import { type GameRow, GameStore, rowToGame } from "./games.ts";
+import { COVER_PATH, type GameRow, GameStore, rowToGame } from "./games.ts";
 import type { IgdbClient } from "./igdb.ts";
 
 const DAY = 86_400_000;
@@ -45,6 +46,25 @@ function idParam(c: Context): number {
   return id;
 }
 
+/** Games added by users have negative ids. */
+function gameParam(c: Context): number {
+  const id = Number(c.req.param("id"));
+  if (!Number.isSafeInteger(id) || id === 0) throw bad("Id no válido");
+  return id;
+}
+
+function textField(value: unknown, name: string, max: number): string {
+  const text = value == null ? "" : value;
+  if (typeof text !== "string" || text.length > max) throw bad(`${name} admite hasta ${max} caracteres`);
+  return text.trim();
+}
+
+function listField(value: unknown, name: string): string[] {
+  const list = value ?? [];
+  if (!Array.isArray(list) || list.length > 30) throw bad(`${name} debe ser una lista de hasta 30 textos`);
+  return [...new Set(list.map((x) => textField(x, name, 60)).filter(Boolean))];
+}
+
 function dateField(value: unknown, name: string): string | null {
   if (value == null || value === "") return null;
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
@@ -64,10 +84,15 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   const store = new GameStore(db, igdb);
   const limiter = new LoginLimiter();
   const app = new Hono<Env>();
+  const tooBig = () => {
+    throw new HTTPException(413, { message: "Los datos enviados son demasiado grandes" });
+  };
+  const jsonLimit = bodyLimit({ maxSize: 64 * 1024, onError: tooBig });
+  const coverLimit = bodyLimit({ maxSize: 1024 * 1024, onError: tooBig });
 
   app.use(compress());
   // Auth uses bearer tokens, never cookies, so any origin (such as the Android app) is fine.
-  app.use("/api/*", cors(), bodyLimit({ maxSize: 64 * 1024 }));
+  app.use("/api/*", cors(), (c, next) => (c.req.path.endsWith("/cover") ? coverLimit : jsonLimit)(c, next));
 
   app.onError((err, c) => {
     if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
@@ -128,6 +153,17 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     }
     limiter.reset(key);
     return c.json(openSession({ id: row.id, username: row.username }));
+  });
+
+  // Public because <img> cannot send the token; the random name keeps covers from being guessed.
+  app.get(`${COVER_PATH}:id`, (c) => {
+    const data = store.cover(c.req.param("id"));
+    if (!data) throw notFound("Portada no encontrada");
+    return c.body(data, 200, {
+      "Content-Type": "image/jpeg",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "public, max-age=31536000, immutable",
+    });
   });
 
   // Everything below needs a session.
@@ -222,17 +258,61 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   });
 
   app.get("/api/games/:id", async (c) => {
-    const game = await requireGame(idParam(c));
+    const game = await requireGame(gameParam(c));
     const { id } = c.get("user");
     const tags = db
       .prepare("SELECT id, name, game_id FROM tags WHERE user_id = ? AND (game_id IS NULL OR game_id = ?) ORDER BY game_id IS NULL, name")
       .all(id, game.id) as unknown as TagRow[];
     return c.json({
       game,
+      editable: store.isOwner(game.id, id),
       status: statusOf(id, game.id),
       playthroughs: listPlaythroughs(id, game.id),
       availableTags: tags.map(toTag),
     } satisfies GameDetail);
+  });
+
+  // ---- Games added by users: everyone finds them, only their author changes them ----
+
+  const gameFields = (input: Fields, old?: Game) => {
+    const name = "name" in input || !old ? textField(input.name, "El nombre", 200) : old.name;
+    if (!name) throw bad("El juego necesita un nombre");
+    return {
+      name,
+      summary: "summary" in input ? textField(input.summary, "La descripción", 5000) || null : (old?.summary ?? null),
+      releaseDate: "releaseDate" in input ? dateField(input.releaseDate, "La fecha de lanzamiento") : (old?.releaseDate ?? null),
+      genres: "genres" in input ? listField(input.genres, "Géneros") : (old?.genres ?? []),
+      platforms: "platforms" in input ? listField(input.platforms, "Plataformas") : (old?.platforms ?? []),
+    };
+  };
+
+  const requireOwnGame = async (c: Context<Env>) => {
+    const game = await requireGame(gameParam(c));
+    if (!store.isOwner(game.id, c.get("user").id)) throw new HTTPException(403, { message: "Solo quien añadió el juego puede cambiarlo" });
+    return game;
+  };
+
+  app.post("/api/games", async (c) => c.json(store.add(gameFields(await body(c)), c.get("user").id), 201));
+
+  app.patch("/api/games/:id", async (c) => {
+    const input = await body(c);
+    const game = await requireOwnGame(c);
+    return c.json(store.update({ ...game, ...gameFields(input, game) }));
+  });
+
+  app.put("/api/games/:id/cover", async (c) => {
+    const jpeg = new Uint8Array(await c.req.arrayBuffer());
+    if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8 || jpeg[2] !== 0xff) throw bad("La portada debe ser una imagen JPEG");
+    return c.json(store.setCover(await requireOwnGame(c), jpeg));
+  });
+
+  app.delete("/api/games/:id/cover", async (c) => c.json(store.setCover(await requireOwnGame(c), null)));
+
+  app.delete("/api/games/:id", async (c) => {
+    if (!store.remove(await requireOwnGame(c), c.get("user").id)) {
+      throw new HTTPException(409, { message: "Otros usuarios tienen este juego, así que no se puede borrar" });
+    }
+    return c.body(null, 204);
   });
 
   app.get("/api/library", (c) => {
@@ -268,13 +348,13 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   app.put("/api/library/:id", async (c) => {
     const { status } = await body(c);
     if (!STATUSES.includes(status as Status)) throw bad(`El estado debe ser uno de: ${STATUSES.join(", ")}`);
-    const game = await requireGame(idParam(c));
+    const game = await requireGame(gameParam(c));
     setStatus(c.get("user").id, game.id, status as Status);
     return c.body(null, 204);
   });
 
   app.delete("/api/library/:id", (c) => {
-    const { changes } = db.prepare("DELETE FROM library WHERE user_id = ? AND game_id = ?").run(c.get("user").id, idParam(c));
+    const { changes } = db.prepare("DELETE FROM library WHERE user_id = ? AND game_id = ?").run(c.get("user").id, gameParam(c));
     if (!changes) throw notFound("El juego no está en tu lista");
     return c.body(null, 204);
   });
@@ -319,7 +399,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
 
   app.post("/api/games/:id/playthroughs", async (c) => {
     const input = await body(c);
-    const game = await requireGame(idParam(c));
+    const game = await requireGame(gameParam(c));
     return c.json(savePlaythrough(c.get("user").id, game.id, input), 201);
   });
 

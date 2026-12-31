@@ -1,6 +1,8 @@
+import AddIcon from "@mui/icons-material/Add";
 import SearchIcon from "@mui/icons-material/Search";
 import Alert from "@mui/material/Alert";
 import Box from "@mui/material/Box";
+import Button from "@mui/material/Button";
 import ButtonBase from "@mui/material/ButtonBase";
 import InputAdornment from "@mui/material/InputAdornment";
 import Paper from "@mui/material/Paper";
@@ -9,9 +11,10 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { api } from "../api.ts";
 import { Cover } from "../components/Cover.tsx";
+import { GameDialog } from "../components/GameDialog.tsx";
 import { Empty, Loaded, Page } from "../components/Page.tsx";
 import { StatusBadge } from "../components/status.tsx";
 
@@ -19,6 +22,8 @@ export function SearchPage() {
   const [params, setParams] = useSearchParams();
   const [text, setText] = useState(params.get("q") ?? "");
   const q = params.get("q") ?? "";
+  const [adding, setAdding] = useState(false);
+  const navigate = useNavigate();
 
   // Wait for a pause in typing before asking IGDB.
   useEffect(() => {
@@ -40,7 +45,7 @@ export function SearchPage() {
       <TextField
         fullWidth
         autoFocus
-        placeholder="Buscar en IGDB"
+        placeholder="Buscar un juego"
         value={text}
         onChange={(e) => setText(e.target.value)}
         slotProps={{
@@ -52,7 +57,7 @@ export function SearchPage() {
         }}
       />
       {q === "" ? (
-        <Empty title="Busca un juego para marcarlo">Los datos y las portadas vienen de IGDB.</Empty>
+        <Empty title="Busca un juego para marcarlo">Aparecen los de IGDB y los que habéis añadido a mano.</Empty>
       ) : (
         <Loaded query={query}>
           {({ source, games }) => (
@@ -82,6 +87,12 @@ export function SearchPage() {
             </Stack>
           )}
         </Loaded>
+      )}
+      <Box sx={{ textAlign: "center", mt: 3 }}>
+        <Button startIcon={<AddIcon />} onClick={() => setAdding(true)}>¿No está? Añádelo a mano</Button>
+      </Box>
+      {adding && (
+        <GameDialog game={null} initialName={text.trim()} onClose={() => setAdding(false)} onSaved={(game) => navigate(`/game/${game.id}`)} />
       )}
     </Page>
   );

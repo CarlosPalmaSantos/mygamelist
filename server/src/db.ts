@@ -66,6 +66,16 @@ const MIGRATIONS = [
   ) STRICT, WITHOUT ROWID;
   CREATE INDEX playthrough_tags_tag ON playthrough_tags(tag_id);
   `,
+  `
+  -- Games added by users have negative ids, which IGDB never uses.
+  ALTER TABLE games ADD COLUMN created_by INTEGER REFERENCES users ON DELETE SET NULL;
+
+  -- JPEG covers of those games
+  CREATE TABLE covers (
+    id TEXT PRIMARY KEY,
+    data BLOB NOT NULL
+  ) STRICT;
+  `,
 ];
 
 export function openDb(path: string): DatabaseSync {

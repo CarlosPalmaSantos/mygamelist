@@ -13,6 +13,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 import { api } from "../api.ts";
+import { GameDialog } from "../components/GameDialog.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
 import { Cover } from "../components/Cover.tsx";
 import { Loaded, Page } from "../components/Page.tsx";
@@ -39,7 +40,9 @@ export function GamePage() {
 }
 
 function Detail({ detail }: { detail: GameDetail }) {
-  const { game, status, playthroughs } = detail;
+  const { game, status, playthroughs, editable } = detail;
+  const navigate = useNavigate();
+  const [editingGame, setEditingGame] = useState(false);
   const setStatus = useAction(api.setStatus);
   const [editing, setEditing] = useState<Playthrough | "new" | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -57,6 +60,9 @@ function Detail({ detail }: { detail: GameDetail }) {
             <Typography key={fact} color="text.secondary" sx={{ mt: 0.5 }}>{fact}</Typography>
           ))}
           {game.summary && <Typography sx={{ mt: 2, maxWidth: "68ch", whiteSpace: "pre-line" }}>{game.summary}</Typography>}
+          {editable && (
+            <Button startIcon={<EditIcon />} sx={{ mt: 1, ml: -2 }} onClick={() => setEditingGame(true)}>Editar juego</Button>
+          )}
         </Box>
 
         <Box>
@@ -103,6 +109,7 @@ function Detail({ detail }: { detail: GameDetail }) {
         </Box>
       </Stack>
 
+      {editingGame && <GameDialog game={game} onClose={() => setEditingGame(false)} onDeleted={() => navigate("/", { replace: true })} />}
       {editing && <PlaythroughDialog detail={detail} playthrough={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
       <ConfirmDialog
         open={removing}

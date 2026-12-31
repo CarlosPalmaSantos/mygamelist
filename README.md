@@ -21,6 +21,9 @@ Game data comes from IGDB, which uses Twitch accounts:
 
 Games in someone's list are refreshed from IGDB once a week.
 
+Any user can also add games that IGDB does not have, from the search page or with `a` in the terminal.
+Everyone on the server finds them, and only the user who added a game can edit or delete it.
+
 ## Run the server in Termux
 
 The release is one file plus the web client, and it only needs Node 24 or newer. Build it on your computer:

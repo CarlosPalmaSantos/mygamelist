@@ -1,6 +1,8 @@
 import type {
   AuthResponse,
+  Game,
   GameDetail,
+  GameInput,
   LibraryEntry,
   Playthrough,
   PlaythroughInput,
@@ -56,10 +58,10 @@ async function request<T>(method: string, path: string, body?: unknown, server =
     res = await fetch(`${server}/api${path}`, {
       method,
       headers: {
-        ...(body !== undefined && { "Content-Type": "application/json" }),
+        ...(body !== undefined && { "Content-Type": body instanceof Blob ? body.type : "application/json" }),
         ...(token && { Authorization: `Bearer ${token}` }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined || body instanceof Blob ? body : JSON.stringify(body),
       signal: AbortSignal.timeout(20_000),
     });
   } catch {
@@ -98,6 +100,11 @@ export const api = {
   game: (id: number) => request<GameDetail>("GET", `/games/${id}`),
   setStatus: (id: number, status: Status | null) =>
     status ? request<void>("PUT", `/library/${id}`, { status }) : request<void>("DELETE", `/library/${id}`),
+
+  saveGame: (id: number | null, input: GameInput) =>
+    id === null ? request<Game>("POST", "/games", input) : request<Game>("PATCH", `/games/${id}`, input),
+  setCover: (id: number, jpeg: Blob) => request<Game>("PUT", `/games/${id}/cover`, jpeg),
+  deleteGame: (id: number) => request<void>("DELETE", `/games/${id}`),
 
   savePlaythrough: (gameId: number, id: number | null, input: PlaythroughInput) =>
     id === null

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
-import type { AuthResponse, GameDetail, LibraryEntry, Playthrough, SearchResult, Tag } from "@mygamelist/shared";
+import type { AuthResponse, Game, GameDetail, LibraryEntry, Playthrough, SearchResult, Tag } from "@mygamelist/shared";
 import { createApp } from "../src/app.ts";
 import { openDb } from "../src/db.ts";
 import { IgdbClient } from "../src/igdb.ts";
@@ -31,7 +31,7 @@ function setup(opts: { registrationOpen?: boolean; igdb?: boolean } = {}) {
     assert.equal(status, 201);
     return <T = any>(method: string, path: string, body?: unknown) => call<T>(method, path, body, json.token);
   };
-  return { db, store, call, register };
+  return { app, db, store, call, register };
 }
 
 beforeEach(() => {
@@ -212,4 +212,82 @@ test("sync refreshes stale library games and forgets unused ones", async () => {
   assert.equal(await store.sync(Date.now() + 40 * 86_400_000), 1);
   const names = db.prepare("SELECT name FROM games").all().map((r) => r.name);
   assert.deepEqual(names, ["Hades (updated)"]);
+});
+
+test("any user can add games, and only their author changes them", async () => {
+  const { register, store, call } = setup();
+  const ana = await register("ana");
+  const bob = await register("bob");
+  assert.equal((await ana("POST", "/api/games", { name: "  " })).status, 400);
+  assert.equal((await ana("POST", "/api/games", { name: "x", genres: "RPG" })).status, 400);
+  assert.equal((await call("POST", "/api/games", { name: "x" })).status, 401);
+  const { status, json: game } = await ana<Game>("POST", "/api/games", { name: "Metroid casero", releaseDate: "2020-05-01", platforms: ["PC", "PC", " "] });
+  assert.equal(status, 201);
+  assert.ok(game.id < 0);
+  assert.deepEqual(game.platforms, ["PC"]);
+  const second = (await bob<Game>("POST", "/api/games", { name: "Otro" })).json;
+  assert.notEqual(second.id, game.id);
+
+  // Everyone finds it next to the IGDB results, also when they come from the cache.
+  for (let i = 0; i < 2; i++) {
+    const { json } = await bob<SearchResult>("GET", "/api/games/search?q=metroid");
+    assert.deepEqual(json.games.map((g) => g.name), ["Metroid casero", "Super Metroid"]);
+  }
+  mock.state.down = true;
+  assert.equal((await bob<SearchResult>("GET", "/api/games/search?q=metroid")).json.games.length, 2);
+  mock.state.down = false;
+
+  assert.equal((await ana<GameDetail>("GET", `/api/games/${game.id}`)).json.editable, true);
+  assert.equal((await bob<GameDetail>("GET", `/api/games/${game.id}`)).json.editable, false);
+  assert.equal((await ana<GameDetail>("GET", `/api/games/${METROID}`)).json.editable, false);
+  for (const [method, path] of [["PATCH", ""], ["DELETE", ""], ["DELETE", "/cover"]] as const) {
+    assert.equal((await bob(method, `/api/games/${game.id}${path}`, method === "PATCH" ? { name: "x" } : undefined)).status, 403);
+    assert.equal((await ana(method, `/api/games/${METROID}${path}`, method === "PATCH" ? { name: "x" } : undefined)).status, 403);
+  }
+  const edited = await ana<Game>("PATCH", `/api/games/${game.id}`, { name: "AM2R" });
+  assert.equal(edited.json.releaseDate, "2020-05-01");
+
+  // It takes statuses, challenges and replays like any other game.
+  assert.equal((await bob("PUT", `/api/library/${game.id}`, { status: "played" })).status, 204);
+  const tag = (await bob<Tag>("POST", "/api/tags", { name: "Low%", gameId: game.id })).json;
+  assert.equal((await bob("POST", `/api/games/${game.id}/playthroughs`, { tagIds: [tag.id] })).status, 201);
+
+  // The IGDB sync neither asks for it nor forgets it.
+  mock.state.queries = [];
+  await store.sync(Date.now() + 90 * 86_400_000);
+  assert.equal(mock.state.queries.length, 0);
+  assert.equal((await ana("GET", `/api/games/${game.id}`)).status, 200);
+  assert.equal((await bob("GET", `/api/games/${second.id}`)).status, 200);
+
+  // Deleting must not take it away from someone else.
+  assert.equal((await ana("DELETE", `/api/games/${game.id}`)).status, 409);
+  await bob("DELETE", `/api/library/${game.id}`);
+  assert.equal((await ana("DELETE", `/api/games/${game.id}`)).status, 409); // bob's challenge
+  await bob("DELETE", `/api/tags/${tag.id}`);
+  await ana("PUT", `/api/library/${game.id}`, { status: "played" });
+  assert.equal((await ana("DELETE", `/api/games/${game.id}`)).status, 204);
+  assert.equal((await ana("GET", `/api/games/${game.id}`)).status, 404);
+});
+
+test("covers of added games", async () => {
+  const { app, db, call } = setup();
+  const { token } = (await call<AuthResponse>("POST", "/api/auth/register", { username: "ana", password: "password1" })).json;
+  const game = (await call<Game>("POST", "/api/games", { name: "Casero" }, token)).json;
+  const upload = (data: Uint8Array<ArrayBuffer>) =>
+    app.request(`/api/games/${game.id}/cover`, { method: "PUT", body: data, headers: { Authorization: `Bearer ${token}` } });
+  const jpeg = new Uint8Array(200_000);
+  jpeg.set([0xff, 0xd8, 0xff]);
+
+  assert.equal((await upload(new TextEncoder().encode("<svg/>"))).status, 400);
+  assert.equal((await upload(new Uint8Array(2_000_000))).status, 413);
+  const first = (await (await upload(jpeg)).json()) as Game;
+  const res = await app.request(first.cover!);
+  assert.equal(res.headers.get("content-type"), "image/jpeg");
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), jpeg);
+
+  const second = (await (await upload(jpeg)).json()) as Game;
+  assert.equal((await app.request(first.cover!)).status, 404);
+  assert.equal((await call<Game>("PATCH", `/api/games/${game.id}`, { name: "Nuevo" }, token)).json.cover, second.cover);
+  await call("DELETE", `/api/games/${game.id}`, undefined, token);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM covers").get()!.n, 0);
 });
