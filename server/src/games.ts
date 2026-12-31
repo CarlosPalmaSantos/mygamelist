@@ -85,12 +85,13 @@ export class GameStore {
       .prepare(
         `DELETE FROM games WHERE synced_at < ? AND id > 0
          AND id NOT IN (SELECT game_id FROM library)
+         AND id NOT IN (SELECT game_id FROM folder_games)
          AND id NOT IN (SELECT game_id FROM tags WHERE game_id IS NOT NULL)`,
       )
       .run(now - FORGET_AFTER);
     if (!this.#igdb.configured) return 0;
     const stale = this.#db
-      .prepare("SELECT id FROM games WHERE synced_at < ? AND id > 0 AND id IN (SELECT game_id FROM library)")
+      .prepare("SELECT id FROM games WHERE synced_at < ? AND id > 0 AND id IN (SELECT game_id FROM library UNION SELECT game_id FROM folder_games)")
       .all(now - REFRESH_AFTER) as { id: number }[];
     let updated = 0;
     for (let i = 0; i < stale.length; i += MAX_BATCH) {
@@ -145,11 +146,15 @@ export class GameStore {
   remove(game: Game, userId: number): boolean {
     return transaction(this.#db, () => {
       const others = this.#db
-        .prepare("SELECT 1 FROM library WHERE game_id = ? AND user_id <> ? UNION ALL SELECT 1 FROM tags WHERE game_id = ? AND user_id <> ?")
-        .get(game.id, userId, game.id, userId);
+        .prepare(
+          `SELECT 1 FROM library WHERE game_id = ? AND user_id <> ?
+           UNION ALL SELECT 1 FROM tags WHERE game_id = ? AND user_id <> ?
+           UNION ALL SELECT 1 FROM folder_games fg JOIN folders f ON f.id = fg.folder_id WHERE fg.game_id = ? AND f.user_id <> ?`,
+        )
+        .get(game.id, userId, game.id, userId, game.id, userId);
       if (others) return false;
       this.#dropCover(game);
-      for (const sql of ["DELETE FROM library WHERE game_id = ?", "DELETE FROM tags WHERE game_id = ?", "DELETE FROM games WHERE id = ?"]) {
+      for (const sql of ["DELETE FROM folder_games WHERE game_id = ?", "DELETE FROM library WHERE game_id = ?", "DELETE FROM tags WHERE game_id = ?", "DELETE FROM games WHERE id = ?"]) {
         this.#db.prepare(sql).run(game.id);
       }
       return true;

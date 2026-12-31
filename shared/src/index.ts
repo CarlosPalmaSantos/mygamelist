@@ -106,6 +106,33 @@ export interface LibraryEntry {
   tags: Tag[];
 }
 
+/** A folder of games. Public folders are the collections every user of the server can browse. */
+export interface Folder {
+  id: number;
+  name: string;
+  description: string;
+  public: boolean;
+  /** Username of who made it; only they can change it. */
+  owner: string;
+  mine: boolean;
+  games: number;
+  /** How many of them the viewer has played or platinumed. */
+  done: number;
+  /** Up to four covers, to draw the folder with. */
+  covers: string[];
+}
+
+export interface FolderInput {
+  name?: string;
+  description?: string;
+  public?: boolean;
+}
+
+/** Games come by release date, undated ones last. */
+export interface FolderDetail extends Folder {
+  items: (Game & { status: Status | null })[];
+}
+
 export interface GameDetail {
   game: Game;
   /** True when the user added this game, so they can edit or delete it. */
@@ -116,6 +143,8 @@ export interface GameDetail {
   playthroughs: Playthrough[];
   /** General tags plus the challenges of this game. */
   availableTags: Tag[];
+  /** The user's own folders that contain this game. */
+  folderIds: number[];
 }
 
 export interface SearchResult {

@@ -305,3 +305,62 @@ test("errors and starting tags follow the client's language", async () => {
   const tags = (await (await app.request("/api/tags", { headers: { Authorization: `Bearer ${token}` } })).json()) as Tag[];
   assert.deepEqual(tags.map((t) => t.name), ["Archipelago", "Hard", "Randomized"]);
 });
+
+test("folders are private until published as collections", async () => {
+  const { register, store } = setup();
+  const ana = await register("ana");
+  const bob = await register("bob");
+  const saga = (await ana("POST", "/api/folders", { name: "  Saga   Metroid " })).json;
+  assert.equal(saga.name, "Saga Metroid");
+  assert.equal(saga.public, false);
+  assert.equal((await ana("POST", "/api/folders", { name: "saga metroid" })).status, 409);
+
+  // Games need not be in the owner's list.
+  assert.equal((await ana("PUT", `/api/folders/${saga.id}/games/${METROID}`)).status, 204);
+  assert.equal((await ana("PUT", `/api/folders/${saga.id}/games/${HADES}`)).status, 204);
+  assert.equal((await ana("PUT", `/api/folders/${saga.id}/games/${HADES}`)).status, 204);
+  assert.deepEqual((await ana("GET", "/api/library")).json, []);
+  assert.deepEqual((await ana("GET", `/api/games/${METROID}`)).json.folderIds, [saga.id]);
+
+  // Private: others neither list nor reach it.
+  assert.deepEqual((await bob("GET", "/api/collections")).json, []);
+  assert.equal((await bob("GET", `/api/folders/${saga.id}`)).status, 404);
+  assert.equal((await bob("DELETE", `/api/folders/${saga.id}`)).status, 404);
+
+  assert.equal((await ana("PATCH", `/api/folders/${saga.id}`, { public: true })).json.public, true);
+  await bob("PUT", `/api/library/${METROID}`, { status: "platinum" });
+  const seen = (await bob("GET", `/api/folders/${saga.id}`)).json;
+  assert.equal(seen.mine, false);
+  assert.equal(seen.owner, "ana");
+  assert.deepEqual([seen.games, seen.done], [2, 1]);
+  assert.equal(seen.items.find((g: Game) => g.id === METROID).status, "platinum");
+  assert.equal((await bob("GET", "/api/collections")).json.length, 1);
+  assert.deepEqual((await bob("GET", "/api/folders")).json, []);
+  assert.deepEqual((await bob("GET", `/api/games/${METROID}`)).json.folderIds, []);
+
+  // Only the owner changes it.
+  assert.equal((await bob("PATCH", `/api/folders/${saga.id}`, { name: "mine" })).status, 403);
+  assert.equal((await bob("PUT", `/api/folders/${saga.id}/games/${HADES}`)).status, 403);
+  assert.equal((await bob("DELETE", `/api/folders/${saga.id}/games/${HADES}`)).status, 403);
+  assert.equal((await bob("DELETE", `/api/folders/${saga.id}`)).status, 403);
+
+  // Folder games survive the clean-up of unused search results.
+  await store.sync(Date.now() + 60 * 86_400_000);
+  assert.equal((await ana("GET", `/api/folders/${saga.id}`)).json.games, 2);
+
+  assert.equal((await ana("DELETE", `/api/folders/${saga.id}/games/${HADES}`)).status, 204);
+  assert.equal((await ana("DELETE", `/api/folders/${saga.id}`)).status, 204);
+  assert.deepEqual((await bob("GET", "/api/collections")).json, []);
+});
+
+test("an added game in someone else's folder cannot be deleted", async () => {
+  const { register } = setup();
+  const ana = await register("ana");
+  const bob = await register("bob");
+  const game = (await ana("POST", "/api/games", { name: "Casero" })).json;
+  const folder = (await bob("POST", "/api/folders", { name: "Raros" })).json;
+  await bob("PUT", `/api/folders/${folder.id}/games/${game.id}`);
+  assert.equal((await ana("DELETE", `/api/games/${game.id}`)).status, 409);
+  await bob("DELETE", `/api/folders/${folder.id}/games/${game.id}`);
+  assert.equal((await ana("DELETE", `/api/games/${game.id}`)).status, 204);
+});

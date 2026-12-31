@@ -85,6 +85,19 @@ pub struct GameDetail {
     pub status: Option<Status>,
     pub playthroughs: Vec<Playthrough>,
     pub available_tags: Vec<Tag>,
+    /// The user's folders holding the game; servers older than folders do not say.
+    #[serde(default)]
+    pub folder_ids: Vec<i64>,
+}
+
+/// A folder of games. Public ones are the collections everyone on the server sees.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Folder {
+    pub id: i64,
+    pub name: String,
+    pub public: bool,
+    pub owner: String,
+    pub mine: bool,
 }
 
 /// A line of the list: a game of the user's library, or a search result.
@@ -94,6 +107,20 @@ pub struct Row {
     pub status: Option<Status>,
     pub playthroughs: usize,
     pub tags: Vec<String>,
+}
+
+/// A game as the server lists it outside the library, with the viewer's status.
+#[derive(Deserialize)]
+struct Hit {
+    #[serde(flatten)]
+    game: Game,
+    status: Option<Status>,
+}
+
+impl From<Hit> for Row {
+    fn from(hit: Hit) -> Self {
+        Self { game: hit.game, status: hit.status, playthroughs: 0, tags: vec![] }
+    }
 }
 
 #[derive(Debug)]
@@ -230,19 +257,12 @@ impl Api {
     /// Returns the games and whether they came from IGDB rather than only the server's own copy.
     pub fn search(&self, query: &str) -> Result<(Vec<Row>, bool)> {
         #[derive(Deserialize)]
-        struct Hit {
-            #[serde(flatten)]
-            game: Game,
-            status: Option<Status>,
-        }
-        #[derive(Deserialize)]
         struct Found {
             source: String,
             games: Vec<Hit>,
         }
         let found: Found = self.request("GET", &format!("/games/search?q={}", encode(query)), None)?;
-        let rows = found.games.into_iter().map(|h| Row { game: h.game, status: h.status, playthroughs: 0, tags: vec![] });
-        Ok((rows.collect(), found.source == "igdb"))
+        Ok((found.games.into_iter().map(Row::from).collect(), found.source == "igdb"))
     }
 
     pub fn game(&self, id: i64) -> Result<GameDetail> {
@@ -279,6 +299,43 @@ impl Api {
 
     pub fn add_tag(&self, name: &str, game: Option<i64>) -> Result<Tag> {
         self.request("POST", "/tags", Some(json!({ "name": name, "gameId": game })))
+    }
+
+    pub fn folders(&self) -> Result<Vec<Folder>> {
+        self.request("GET", "/folders", None)
+    }
+
+    pub fn collections(&self) -> Result<Vec<Folder>> {
+        self.request("GET", "/collections", None)
+    }
+
+    pub fn folder(&self, id: i64) -> Result<(Folder, Vec<Row>)> {
+        #[derive(Deserialize)]
+        struct Detail {
+            #[serde(flatten)]
+            folder: Folder,
+            items: Vec<Hit>,
+        }
+        let detail: Detail = self.request("GET", &format!("/folders/{id}"), None)?;
+        Ok((detail.folder, detail.items.into_iter().map(Row::from).collect()))
+    }
+
+    pub fn create_folder(&self, name: &str) -> Result<Folder> {
+        self.request("POST", "/folders", Some(json!({ "name": name })))
+    }
+
+    pub fn update_folder(&self, id: i64, input: Value) -> Result<()> {
+        let _: Value = self.request("PATCH", &format!("/folders/{id}"), Some(input))?;
+        Ok(())
+    }
+
+    pub fn delete_folder(&self, id: i64) -> Result<()> {
+        self.request("DELETE", &format!("/folders/{id}"), None)
+    }
+
+    pub fn set_in_folder(&self, folder: i64, game: i64, inside: bool) -> Result<()> {
+        let method = if inside { "PUT" } else { "DELETE" };
+        self.request(method, &format!("/folders/{folder}/games/{game}"), None)
     }
 
     /// Added games keep their cover on the server; the rest come from IGDB.

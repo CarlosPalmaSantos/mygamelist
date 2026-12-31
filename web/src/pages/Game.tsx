@@ -15,6 +15,7 @@ import { useLocation, useNavigate, useParams } from "react-router";
 import { api } from "../api.ts";
 import { GameDialog } from "../components/GameDialog.tsx";
 import { ConfirmDialog } from "../components/ConfirmDialog.tsx";
+import { GameFolders } from "../components/GameFolders.tsx";
 import { Cover, coverUrl } from "../components/Cover.tsx";
 import { Loaded, Page } from "../components/Page.tsx";
 import { PlaythroughDialog } from "../components/PlaythroughDialog.tsx";
@@ -99,6 +100,9 @@ function Detail({ detail }: { detail: GameDetail }) {
             </Button>
           )}
         </Box>
+
+        {/* Servers older than folders do not say which ones have the game. */}
+        {detail.folderIds && <GameFolders gameId={game.id} folderIds={detail.folderIds} />}
 
         {game.summary && <Summary text={game.summary} />}
 

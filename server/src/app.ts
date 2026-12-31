@@ -2,6 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   type AuthResponse,
   DEFAULT_TAGS,
+  type Folder,
+  type FolderDetail,
   type Game,
   type GameDetail,
   type Lang,
@@ -31,6 +33,7 @@ const SESSION_TTL = 180 * DAY;
 type Env = { Variables: { user: User; tokenHash: string }; Bindings: { incoming?: { socket: { remoteAddress?: string } } } };
 type PlaythroughRow = { id: number; game_id: number; started_at: string | null; finished_at: string | null; notes: string };
 type TagRow = { id: number; name: string; game_id: number | null };
+type FolderRow = { id: number; user_id: number; name: string; description: string; public: number; owner: string; games: number; done: number };
 type Fields = Record<string, unknown>;
 
 /** An error in both languages; the client's Accept-Language decides which one it gets. */
@@ -62,8 +65,8 @@ function idParam(c: Context): number {
 }
 
 /** Games added by users have negative ids. */
-function gameParam(c: Context): number {
-  const id = Number(c.req.param("id"));
+function gameParam(c: Context, name = "id"): number {
+  const id = Number(c.req.param(name));
   if (!Number.isSafeInteger(id) || id === 0) throw bad("Id no válido", "Invalid id");
   return id;
 }
@@ -92,8 +95,10 @@ function dateField(value: unknown, [es, en]: Name): string | null {
   throw bad(`${es} debe ser una fecha AAAA-MM-DD válida`, `${en} must be a valid YYYY-MM-DD date`);
 }
 
+const oneLine = (value: unknown) => (typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "");
+
 function nameField(value: unknown): string {
-  const name = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+  const name = oneLine(value);
   if (!name || name.length > 60) throw bad("La etiqueta debe tener entre 1 y 60 caracteres", "Tags must have 1 to 60 characters");
   return name;
 }
@@ -288,6 +293,11 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
       status: statusOf(id, game.id),
       playthroughs: listPlaythroughs(id, game.id),
       availableTags: tags.map(toTag),
+      folderIds: (
+        db
+          .prepare("SELECT f.id FROM folders f JOIN folder_games fg ON fg.folder_id = f.id WHERE f.user_id = ? AND fg.game_id = ?")
+          .all(id, game.id) as { id: number }[]
+      ).map((r) => r.id),
     } satisfies GameDetail);
   });
 
@@ -478,6 +488,119 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
   app.delete("/api/tags/:id", (c) => {
     const { changes } = db.prepare("DELETE FROM tags WHERE id = ? AND user_id = ?").run(idParam(c), c.get("user").id);
     if (!changes) throw notFound("Etiqueta no encontrada", "Tag not found");
+    return c.body(null, 204);
+  });
+
+  // ---- Folders and collections ----
+
+  /** Folders as `viewer` sees them. `where` is one of the fixed conditions below, never user input. */
+  const folders = (viewer: number, where: string, ...params: number[]): Folder[] => {
+    const rows = db
+      .prepare(
+        `SELECT f.id, f.user_id, f.name, f.description, f.public, u.username AS owner,
+           count(fg.game_id) AS games, count(l.game_id) AS done
+         FROM folders f JOIN users u ON u.id = f.user_id
+         LEFT JOIN folder_games fg ON fg.folder_id = f.id
+         LEFT JOIN library l ON l.user_id = ? AND l.game_id = fg.game_id AND l.status IN ('played', 'platinum')
+         WHERE ${where} GROUP BY f.id ORDER BY f.name, u.username`,
+      )
+      .all(viewer, ...params) as unknown as FolderRow[];
+    const covers = db.prepare(
+      `SELECT g.cover FROM folder_games fg JOIN games g ON g.id = fg.game_id
+       WHERE fg.folder_id = ? AND g.cover IS NOT NULL ORDER BY g.release_date IS NULL, g.release_date, g.name LIMIT 4`,
+    );
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      public: r.public === 1,
+      owner: r.owner,
+      mine: r.user_id === viewer,
+      games: r.games,
+      done: r.done,
+      covers: (covers.all(r.id) as { cover: string }[]).map((g) => g.cover),
+    }));
+  };
+
+  /** A folder the user may see: their own, or a public one. Private ones look like they do not exist. */
+  const requireFolder = (c: Context<Env>): Folder => {
+    const { id } = c.get("user");
+    const [folder] = folders(id, "f.id = ? AND (f.public = 1 OR f.user_id = ?)", idParam(c), id);
+    if (!folder) throw notFound("Carpeta no encontrada", "Folder not found");
+    return folder;
+  };
+
+  const requireOwnFolder = (c: Context<Env>): Folder => {
+    const folder = requireFolder(c);
+    if (!folder.mine) throw new ApiError(403, "Solo quien creó la colección puede cambiarla", "Only the user who made the collection can change it");
+    return folder;
+  };
+
+  const folderFields = (input: Fields, old?: Folder) => {
+    const name = "name" in input || !old ? oneLine(input.name) : old.name;
+    if (!name || name.length > 80) throw bad("El nombre de la carpeta debe tener entre 1 y 80 caracteres", "Folder names must have 1 to 80 characters");
+    const description = "description" in input ? textField(input.description, ["La descripción", "The description"], 2000) : (old?.description ?? "");
+    const isPublic = "public" in input ? input.public : (old?.public ?? false);
+    if (typeof isPublic !== "boolean") throw bad("public debe ser true o false", "public must be true or false");
+    return [name, description, Number(isPublic)] as const;
+  };
+
+  const folderTaken = () => new ApiError(409, "Ya tienes una carpeta con ese nombre", "You already have a folder with that name");
+  const touchFolder = (id: number) => db.prepare("UPDATE folders SET updated_at = ? WHERE id = ?").run(Date.now(), id);
+
+  app.get("/api/folders", (c) => c.json(folders(c.get("user").id, "f.user_id = ?", c.get("user").id)));
+  app.get("/api/collections", (c) => c.json(folders(c.get("user").id, "f.public = 1")));
+
+  app.get("/api/folders/:id", (c) => {
+    const folder = requireFolder(c);
+    const rows = db
+      .prepare(
+        `SELECT g.*, l.status FROM folder_games fg JOIN games g ON g.id = fg.game_id
+         LEFT JOIN library l ON l.user_id = ? AND l.game_id = g.id
+         WHERE fg.folder_id = ? ORDER BY g.release_date IS NULL, g.release_date, g.name`,
+      )
+      .all(c.get("user").id, folder.id) as unknown as (GameRow & { status: Status | null })[];
+    return c.json({ ...folder, items: rows.map((r) => ({ ...rowToGame(r), status: r.status })) } satisfies FolderDetail);
+  });
+
+  app.post("/api/folders", async (c) => {
+    const fields = folderFields(await body(c));
+    const { id } = c.get("user");
+    const row = db
+      .prepare("INSERT INTO folders (user_id, name, description, public, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id")
+      .get(id, ...fields, Date.now()) as { id: number } | undefined;
+    if (!row) throw folderTaken();
+    return c.json(folders(id, "f.id = ?", row.id)[0]!, 201);
+  });
+
+  app.patch("/api/folders/:id", async (c) => {
+    const input = await body(c);
+    const folder = requireOwnFolder(c);
+    const { changes } = db
+      .prepare("UPDATE OR IGNORE folders SET name = ?, description = ?, public = ?, updated_at = ? WHERE id = ?")
+      .run(...folderFields(input, folder), Date.now(), folder.id);
+    if (!changes) throw folderTaken();
+    return c.json(folders(c.get("user").id, "f.id = ?", folder.id)[0]!);
+  });
+
+  app.delete("/api/folders/:id", (c) => {
+    db.prepare("DELETE FROM folders WHERE id = ?").run(requireOwnFolder(c).id);
+    return c.body(null, 204);
+  });
+
+  app.put("/api/folders/:id/games/:game", async (c) => {
+    const game = await requireGame(gameParam(c, "game"));
+    const folder = requireOwnFolder(c);
+    db.prepare("INSERT INTO folder_games (folder_id, game_id) VALUES (?, ?) ON CONFLICT DO NOTHING").run(folder.id, game.id);
+    touchFolder(folder.id);
+    return c.body(null, 204);
+  });
+
+  app.delete("/api/folders/:id/games/:game", (c) => {
+    const folder = requireOwnFolder(c);
+    const { changes } = db.prepare("DELETE FROM folder_games WHERE folder_id = ? AND game_id = ?").run(folder.id, gameParam(c, "game"));
+    if (!changes) throw notFound("El juego no está en la carpeta", "The game is not in the folder");
+    touchFolder(folder.id);
     return c.body(null, 204);
   });
 

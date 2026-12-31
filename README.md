@@ -3,6 +3,10 @@
 Track the games you have played, their status, and every replay with its own tags and challenges.
 One server, several users, three clients: web, Android and terminal.
 
+## Folders and collections
+
+Group games in folders, whatever their status, even ones that are not in your list. Publish a folder to turn it into a **collection**, such as every game of a saga: all users of your server can browse it and see how many of its games they have completed, but only its author can change it. Games are shown by release date.
+
 | Folder | What it is | Built with |
 | --- | --- | --- |
 | `server/` | API, SQLite database and IGDB sync. Also serves the web client | Node, Hono, `node:sqlite` |
@@ -101,7 +105,7 @@ curl -L https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download
 ./mygamelist
 ```
 
-Press `?` for the keys. `/` filters the list on screen, and `b` searches all games. Covers need a terminal with Kitty graphics, such as Kitty or Ghostty; others get coloured blocks.
+Press `?` for the keys. `/` filters the list on screen, and `b` searches all games. `c` opens folders and collections, and `f` puts the selected game in folders. Covers need a terminal with Kitty graphics, such as Kitty or Ghostty; others get coloured blocks.
 
 ## Development
 

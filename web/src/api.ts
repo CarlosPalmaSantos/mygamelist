@@ -1,5 +1,8 @@
 import type {
   AuthResponse,
+  Folder,
+  FolderDetail,
+  FolderInput,
   Game,
   GameDetail,
   GameInput,
@@ -116,6 +119,15 @@ export const api = {
       ? request<Playthrough>("POST", `/games/${gameId}/playthroughs`, input)
       : request<Playthrough>("PATCH", `/playthroughs/${id}`, input),
   deletePlaythrough: (id: number) => request<void>("DELETE", `/playthroughs/${id}`),
+
+  folders: () => request<Folder[]>("GET", "/folders"),
+  collections: () => request<Folder[]>("GET", "/collections"),
+  folder: (id: number) => request<FolderDetail>("GET", `/folders/${id}`),
+  saveFolder: (id: number | null, input: FolderInput) =>
+    id === null ? request<Folder>("POST", "/folders", input) : request<Folder>("PATCH", `/folders/${id}`, input),
+  deleteFolder: (id: number) => request<void>("DELETE", `/folders/${id}`),
+  setInFolder: (folderId: number, gameId: number, inside: boolean) =>
+    request<void>(inside ? "PUT" : "DELETE", `/folders/${folderId}/games/${gameId}`),
 
   tags: () => request<Tag[]>("GET", "/tags"),
   addTag: (name: string, gameId: number | null) => request<Tag>("POST", "/tags", { name, gameId }),

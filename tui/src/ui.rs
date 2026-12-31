@@ -3,13 +3,13 @@ use ratatui::{
     layout::{Constraint, Layout, Margin, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, Cell, Clear, List, ListItem, Padding, Paragraph, Row as TableRow, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, Wrap},
+    widgets::{Block, BorderType, Cell, Clear, List, ListItem, ListState, Padding, Paragraph, Row as TableRow, Scrollbar, ScrollbarOrientation, ScrollbarState, Table, Wrap},
 };
 use ratatui_image::{Resize, StatefulImage};
 
 use crate::{
     api::{Playthrough, Status},
-    app::{App, Confirm, Field, Focus, Form, GameForm, Login, Prompt},
+    app::{App, Confirm, Field, Focus, FolderMenu, Form, GameForm, Login, Prompt},
     input::Input,
     lang::{Lang, tr, trf},
 };
@@ -75,6 +75,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(form) = &app.game_form {
         draw_game_form(frame, form, app.notice.as_ref());
     }
+    if let Some(menu) = &app.menu {
+        draw_menu(frame, menu);
+    }
     if let Some(confirm) = app.confirm {
         draw_confirm(frame, app, confirm);
     }
@@ -84,6 +87,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 }
 
 fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
+    if let Some(folder) = &app.folder {
+        let rows = app.results.iter().flatten();
+        let done = rows.clone().filter(|r| matches!(r.status, Some(Status::Played | Status::Platinum))).count();
+        let total = rows.count();
+        let mut about = trf!("  {done}/{total} completados", "  {done}/{total} completed");
+        if folder.public {
+            about += tr(" · colección", " · collection");
+        }
+        if !folder.mine {
+            let owner = &folder.owner;
+            about += &trf!(" de {owner}", " by {owner}");
+        }
+        let back = tr("  Esc: volver", "  Esc: back");
+        let name = format!(" {} ", folder.name);
+        frame.render_widget(Line::from(vec![name.fg(ACCENT).bold().reversed(), about.into(), back.dark_gray()]), area);
+        return;
+    }
     if app.results.is_some() {
         let query = &app.query;
         let title = trf!(" Resultados para «{query}» ", " Results for “{query}” ");
@@ -134,7 +154,9 @@ fn draw_left(frame: &mut Frame, app: &mut App, area: Rect) {
 fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows = app.rows();
     let count = rows.len();
-    let title = if app.results.is_some() {
+    let title = if app.folder.is_some() {
+        format!(" {} · {count} ", tr("Carpeta", "Folder"))
+    } else if app.results.is_some() {
         format!(" {} · {count} ", tr("Búsqueda", "Search"))
     } else {
         format!(" {} · {} ", tr("Mis juegos", "My games"), app.sort.label())
@@ -145,7 +167,11 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         let text = match &app.results {
             Some(_) if app.searching => tr("Buscando…", "Searching…"),
             None if !app.loaded => tr("Cargando…", "Loading…"),
-            _ if filtered => tr("Ningún juego coincide.\nEnter lo busca en todos los juegos.", "No games match.\nEnter searches all games for it."),
+            _ if filtered && app.folder.is_none() => tr("Ningún juego coincide.\nEnter lo busca en todos los juegos.", "No games match.\nEnter searches all games for it."),
+            Some(_) if filtered => tr("Ningún juego coincide.", "No games match."),
+            Some(_) if app.folder.is_some() => {
+                tr("Carpeta vacía.\nBusca un juego con b y pulsa f para meterlo.", "Empty folder.\nSearch for a game with b and press f to put it in.")
+            }
             Some(_) => tr("Sin resultados.\nPulsa a para añadirlo a mano.", "No results.\nPress a to add it by hand."),
             None if app.library.is_empty() => {
                 tr("Aún no has marcado ningún juego.\nPulsa b para buscar uno.", "You have not marked any games yet.\nPress b to search for one.")
@@ -282,6 +308,8 @@ fn draw_bottom(frame: &mut Frame, app: &App, area: Rect) {
             help,
             ("/", tr("filtrar", "filter")),
             ("b", tr("buscar", "search")),
+            ("c", tr("carpetas", "folders")),
+            ("f", tr("a carpeta", "to folder")),
             ("1-6", tr("estado", "status")),
             ("x", tr("quitar", "remove")),
             ("n", tr("partida", "playthrough")),
@@ -449,11 +477,78 @@ fn draw_confirm(frame: &mut Frame, app: &App, confirm: Confirm) {
             trf!("¿Quitar «{name}» de tu lista? También se borrarán sus partidas.", "Remove “{name}” from your list? Its playthroughs will be deleted too.")
         }
         Confirm::DeleteRun(_) => tr("¿Borrar esta partida con sus notas?", "Delete this playthrough and its notes?").into(),
+        Confirm::DeleteFolder(id) => {
+            let name = app.menu.iter().flat_map(|m| &m.folders).find(|f| f.id == id).map_or("", |f| &f.name);
+            trf!("¿Borrar la carpeta «{name}»? Los juegos y sus estados no se borran.", "Delete the folder “{name}”? Its games and their statuses stay.")
+        }
+        Confirm::RemoveFromFolder(..) => {
+            let name = app.selected().map_or("", |r| &r.game.name);
+            trf!("¿Quitar «{name}» de la carpeta?", "Remove “{name}” from the folder?")
+        }
         Confirm::SignOut => tr("¿Cerrar la sesión?", "Sign out?").into(),
     };
     let area = popup(frame, 54, 7);
     let lines = vec![Line::from(text), Line::default(), keys(&[(tr("s", "y"), tr("sí", "yes")), ("Esc", "no")])];
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(panel(tr(" Confirmar ", " Confirm "), true)), area);
+}
+
+fn draw_menu(frame: &mut Frame, menu: &FolderMenu) {
+    let title = match &menu.game {
+        Some((_, name)) => trf!(" Carpetas de {name} ", " Folders of {name} "),
+        None => tr(" Carpetas y colecciones ", " Folders and collections ").into(),
+    };
+    let height = (menu.folders.len() as u16).clamp(3, 16) + 5;
+    let area = popup(frame, 80, height);
+    let block = panel(title, true);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let [body, _, foot] = Layout::vertical([Constraint::Fill(1), Constraint::Length(1), Constraint::Length(2)]).areas(inner);
+
+    if let Some((id, name)) = &menu.naming {
+        let label = if id.is_some() { tr("Nombre", "Name") } else { tr("Nueva carpeta", "New folder") };
+        frame.render_widget(field_line(label, name, true, false), body);
+        frame.render_widget(keys(&[("Enter", tr("guardar", "save")), ("Esc", tr("cancelar", "cancel"))]), foot);
+        return;
+    }
+    if menu.folders.is_empty() {
+        let text = if menu.loaded {
+            tr("Aún no hay carpetas. Pulsa n para crear una.", "There are no folders yet. Press n to make one.")
+        } else {
+            tr("Cargando…", "Loading…")
+        };
+        frame.render_widget(Paragraph::new(text).dark_gray().wrap(Wrap { trim: true }), body);
+    } else {
+        let items = menu.folders.iter().map(|f| {
+            let mut spans = vec![];
+            if menu.game.is_some() {
+                spans.push(if menu.inside.contains(&f.id) { "[✓] ".fg(ACCENT).bold() } else { "[ ] ".into() });
+            }
+            spans.push(f.name.clone().into());
+            if f.public {
+                spans.push(tr("  pública", "  public").fg(Color::Green));
+            }
+            if !f.mine {
+                let owner = &f.owner;
+                spans.push(trf!("  de {owner}", "  by {owner}").dark_gray());
+            }
+            ListItem::new(Line::from(spans))
+        });
+        let list = List::new(items).highlight_symbol("▌ ").highlight_style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+        frame.render_stateful_widget(list, body, &mut ListState::default().with_selected(Some(menu.at)));
+    }
+    let line = if menu.game.is_some() {
+        keys(&[("Enter", tr("meter o sacar", "put in or take out")), ("n", tr("nueva", "new")), ("Esc", tr("cerrar", "close"))])
+    } else {
+        keys(&[
+            ("Enter", tr("abrir", "open")),
+            ("n", tr("nueva", "new")),
+            ("r", tr("renombrar", "rename")),
+            ("p", tr("publicar", "publish")),
+            ("x", tr("borrar", "delete")),
+            ("Esc", tr("cerrar", "close")),
+        ])
+    };
+    frame.render_widget(Paragraph::new(line).wrap(Wrap { trim: true }), foot);
 }
 
 fn draw_help(frame: &mut Frame) {
@@ -463,6 +558,8 @@ fn draw_help(frame: &mut Frame) {
     key("← →  Tab", tr("cambiar de estado", "switch between statuses"));
     key("/", tr("filtrar la lista o los resultados", "filter the list or the results"));
     key("b  s", tr("buscar un juego", "search for a game"));
+    key("c", tr("carpetas y colecciones", "folders and collections"));
+    key("f", tr("meter el juego en carpetas", "put the game in folders"));
     key("o", tr("cambiar el orden", "change the order"));
     key("a", tr("añadir un juego que no está en IGDB", "add a game that IGDB does not have"));
     key("e", tr("editar un juego añadido por ti", "edit a game you added"));

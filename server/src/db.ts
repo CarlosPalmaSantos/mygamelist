@@ -76,6 +76,26 @@ const MIGRATIONS = [
     data BLOB NOT NULL
   ) STRICT;
   `,
+  `
+  -- A user's folder of games. Public ones are the "collections" everyone on the server sees.
+  CREATE TABLE folders (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    description TEXT NOT NULL,
+    public INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (user_id, name)
+  ) STRICT;
+
+  -- Independent of the library: a saga can list games its owner does not have.
+  CREATE TABLE folder_games (
+    folder_id INTEGER NOT NULL REFERENCES folders ON DELETE CASCADE,
+    game_id INTEGER NOT NULL REFERENCES games,
+    PRIMARY KEY (folder_id, game_id)
+  ) STRICT, WITHOUT ROWID;
+  CREATE INDEX folder_games_game ON folder_games(game_id);
+  `,
 ];
 
 export function openDb(path: string): DatabaseSync {

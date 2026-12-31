@@ -14,8 +14,10 @@ import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router";
 import { api } from "../api.ts";
 import { Cover } from "../components/Cover.tsx";
+import { GAME_GRID } from "../components/grid.ts";
 import { Empty, Loaded, Page } from "../components/Page.tsx";
 import { SearchField } from "../components/SearchField.tsx";
+import { StatusFab } from "../components/StatusFab.tsx";
 import { STATUS_ICONS, StatusButton, statusFill } from "../components/status.tsx";
 import { useMessages } from "../i18n.ts";
 
@@ -29,12 +31,6 @@ const SORTS = {
   replays: { label: "mostReplayed", compare: (a: LibraryEntry, b: LibraryEntry) => b.playthroughs - a.playthroughs },
 } as const;
 type Sort = keyof typeof SORTS;
-
-const GRID = {
-  display: "grid",
-  gap: { xs: 1.5, sm: 2.5 },
-  gridTemplateColumns: { xs: "repeat(auto-fill, minmax(140px, 1fr))", sm: "repeat(auto-fill, minmax(170px, 1fr))" },
-};
 
 const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
@@ -95,7 +91,8 @@ function Library({ entries }: { entries: LibraryEntry[] }) {
   }
   return (
     <>
-      <Stack direction="row" spacing={1} sx={{ overflowX: "auto", mx: { xs: -2, md: 0 }, px: { xs: 2, md: 0 }, py: 0.5, scrollbarWidth: "none" }}>
+      <StatusFab status={status} count={(s) => (s ? count(s) : matching.length)} onChange={(s) => set("status", s ?? "")} />
+      <Stack direction="row" spacing={1} sx={{ display: { xs: "none", md: "flex" }, overflowX: "auto", py: 0.5, scrollbarWidth: "none" }}>
         <Chip label={`${t.all} ${matching.length}`} variant={status ? "outlined" : "filled"} color={status ? "default" : "secondary"} onClick={() => set("status", "")} />
         {STATUSES.map((s) => {
           const Icon = STATUS_ICONS[s];
@@ -111,7 +108,7 @@ function Library({ entries }: { entries: LibraryEntry[] }) {
           );
         })}
       </Stack>
-      <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: 2, mb: 3 }}>
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5} sx={{ mt: { md: 2 }, mb: 3 }}>
         <SearchField label={t.filter} value={text} onChange={(v) => set("q", v)} sx={{ flex: 1, maxWidth: { sm: 420 }, "& .MuiInputBase-root": { height: 40 } }} />
         <Stack direction="row" spacing={1.5}>
           <TextField select size="small" label={t.sort} value={sort} onChange={(e) => set("sort", e.target.value)} sx={{ minWidth: 180, flex: 1 }}>
@@ -138,7 +135,7 @@ function Library({ entries }: { entries: LibraryEntry[] }) {
         </Stack>
       </Stack>
       {shown.length ? (
-        <Box sx={GRID}>
+        <Box sx={{ ...GAME_GRID, pb: { xs: 9, md: 0 } }}>
           {shown.map((e) => <GameCard key={e.game.id} entry={e} />)}
         </Box>
       ) : (
@@ -157,7 +154,7 @@ function Library({ entries }: { entries: LibraryEntry[] }) {
 
 function Skeletons() {
   return (
-    <Box sx={{ ...GRID, mt: 14 }}>
+    <Box sx={{ ...GAME_GRID, mt: 14 }}>
       {Array.from({ length: 12 }, (_, i) => (
         <Skeleton key={i} variant="rounded" sx={{ width: "100%", height: "auto", aspectRatio: "3 / 4", borderRadius: 4 }} />
       ))}

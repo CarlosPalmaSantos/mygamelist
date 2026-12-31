@@ -1,3 +1,4 @@
+import FolderIcon from "@mui/icons-material/Folder";
 import LocalOfferIcon from "@mui/icons-material/LocalOffer";
 import PersonIcon from "@mui/icons-material/Person";
 import SearchIcon from "@mui/icons-material/Search";
@@ -12,6 +13,8 @@ import { getSession, onSessionChange } from "./api.ts";
 import { useMessages } from "./i18n.ts";
 import { styleSystemBars } from "./native.ts";
 import { AccountPage } from "./pages/Account.tsx";
+import { FolderPage } from "./pages/Folder.tsx";
+import { FoldersPage } from "./pages/Folders.tsx";
 import { GamePage } from "./pages/Game.tsx";
 import { LibraryPage } from "./pages/Library.tsx";
 import { LoginPage } from "./pages/Login.tsx";
@@ -21,6 +24,7 @@ import { TagsPage } from "./pages/Tags.tsx";
 const NAV = [
   { to: "/", label: "library", Icon: ViewModuleIcon },
   { to: "/search", label: "search", Icon: SearchIcon },
+  { to: "/folders", label: "folders", Icon: FolderIcon },
   { to: "/tags", label: "tags", Icon: LocalOfferIcon },
   { to: "/account", label: "account", Icon: PersonIcon },
 ] as const;
@@ -56,6 +60,8 @@ export function App() {
           <Route path="/" element={<LibraryPage />} />
           <Route path="/search" element={<SearchPage />} />
           <Route path="/game/:id" element={<GamePage />} />
+          <Route path="/folders" element={<FoldersPage />} />
+          <Route path="/folders/:id" element={<FolderPage />} />
           <Route path="/tags" element={<TagsPage />} />
           <Route path="/account" element={<AccountPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
@@ -88,7 +94,7 @@ function NavBar({ pathname }: { pathname: string }) {
     >
       <Box component="img" src="/icon.svg" alt="" sx={{ display: { xs: "none", md: "block" }, width: 48, height: 48, mx: "auto", mb: 1 }} />
       {NAV.map(({ to, label, Icon }) => {
-        const active = pathname === to;
+        const active = pathname === to || pathname.startsWith(`${to}/`);
         return (
           <ButtonBase
             key={to}

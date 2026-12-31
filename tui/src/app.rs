@@ -1,5 +1,9 @@
 //! Application state and key handling. Network calls run on threads and report back as `Msg`.
 
+mod folders;
+
+pub use folders::{FolderMenu, Listing};
+
 use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
@@ -16,7 +20,7 @@ use ratatui_image::{picker::Picker, protocol::StatefulProtocol};
 use serde_json::json;
 
 use crate::{
-    api::{Api, Error, Game, GameDetail, Playthrough, Result, Row, Session, Status, Tag},
+    api::{Api, Error, Folder, Game, GameDetail, Playthrough, Result, Row, Session, Status, Tag},
     input::Input,
     lang::{Lang, tr, trf},
 };
@@ -36,6 +40,11 @@ pub enum Msg {
     GameSaved(Result<Game>, bool),
     /// A change was saved, or failed; the text is shown on success, in Spanish or English.
     Saved(Result<()>, (&'static str, &'static str)),
+    /// The folder menu's contents, for the game it was opened on.
+    Folders(Option<i64>, Listing),
+    /// The games of an open folder.
+    Folder(i64, Result<(Folder, Vec<Row>)>),
+    FoldersChanged(Result<()>, (&'static str, &'static str)),
 }
 
 pub struct Login {
@@ -204,6 +213,8 @@ impl GameForm {
 pub enum Confirm {
     RemoveGame(i64),
     DeleteRun(i64),
+    DeleteFolder(i64),
+    RemoveFromFolder(i64, i64),
     SignOut,
 }
 
@@ -214,7 +225,7 @@ pub struct App {
     pub login: Option<Login>,
     pub library: Vec<Row>,
     pub loaded: bool,
-    /// Results of the last search; `None` while browsing the library.
+    /// The games of a search or an open folder; `None` while browsing the library.
     pub results: Option<Vec<Row>>,
     /// What the results are for.
     pub query: String,
@@ -235,6 +246,9 @@ pub struct App {
     pub covers: HashMap<String, Option<StatefulProtocol>>,
     pub form: Option<Form>,
     pub game_form: Option<GameForm>,
+    pub menu: Option<FolderMenu>,
+    /// Set when the results are a folder's games.
+    pub folder: Option<Folder>,
     pub confirm: Option<Confirm>,
     pub help: bool,
     /// Text for the bottom line, and whether it is an error.
@@ -268,6 +282,8 @@ impl App {
             covers: HashMap::new(),
             form: None,
             game_form: None,
+            menu: None,
+            folder: None,
             confirm: None,
             help: false,
             notice: None,
@@ -302,6 +318,8 @@ impl App {
         self.wanted = None;
         self.form = None;
         self.game_form = None;
+        self.menu = None;
+        self.folder = None;
         self.confirm = None;
         self.focus = Focus::List;
     }
@@ -457,7 +475,7 @@ impl App {
                 self.select_game(id);
             }
             Msg::Found(query, found) => {
-                if query != self.query || self.results.is_none() {
+                if query != self.query || self.results.is_none() || self.folder.is_some() {
                     return;
                 }
                 self.searching = false;
@@ -513,6 +531,7 @@ impl App {
                     self.query = game.name.clone();
                     self.found_filter = Input::default();
                     self.searching = false;
+                    self.folder = None;
                     self.results = Some(vec![Row { game, status: None, playthroughs: 0, tags: vec![] }]);
                     self.select(0);
                     self.notice = Some((tr("Juego añadido: pulsa 1-6 para marcarlo", "Game added: press 1-6 to mark it").into(), false));
@@ -539,6 +558,9 @@ impl App {
                     self.load_detail(id);
                 }
             }
+            Msg::Folders(game, listing) => self.folders_listed(game, listing),
+            Msg::Folder(id, opened) => self.folder_opened(id, opened),
+            Msg::FoldersChanged(saved, done) => self.folders_changed(saved, done),
             Msg::Library(Err(e)) | Msg::Detail(_, Err(e)) | Msg::TagAdded(Err(e)) | Msg::Saved(Err(e), _) => {
                 if let Some(form) = &mut self.form {
                     form.busy = false;
@@ -566,6 +588,8 @@ impl App {
             if let Some(input) = form.input() {
                 input.paste(text, multiline);
             }
+        } else if let Some((_, name)) = self.menu.as_mut().and_then(|m| m.naming.as_mut()) {
+            name.paste(text, false);
         } else if let Some(form) = &mut self.game_form {
             form.fields[form.focus].paste(text, form.focus == GameForm::SUMMARY);
         } else if let Some(prompt) = self.prompt {
@@ -600,6 +624,8 @@ impl App {
             self.form_key(key);
         } else if self.game_form.is_some() {
             self.game_form_key(key);
+        } else if self.menu.is_some() {
+            self.menu_key(key);
         } else if let Some(prompt) = self.prompt {
             self.prompt_key(prompt, key);
         } else {
@@ -667,6 +693,7 @@ impl App {
         self.found_filter = Input::default();
         self.prompt = None;
         self.searching = true;
+        self.folder = None;
         self.results = Some(vec![]);
         self.sync_selection();
         self.spawn(move |api| {
@@ -678,6 +705,7 @@ impl App {
     fn close_search(&mut self) {
         let id = self.selected().map(|r| r.game.id);
         self.results = None;
+        self.folder = None;
         self.select_game(id);
     }
 
@@ -697,7 +725,7 @@ impl App {
             }
             KeyCode::Char('a') => {
                 // After a search with no luck, start from what was searched.
-                let name = if self.results.is_some() { self.query.as_str() } else { "" };
+                let name = if self.results.is_some() && self.folder.is_none() { self.query.as_str() } else { "" };
                 self.game_form = Some(GameForm::new(name, None));
             }
             KeyCode::Char('e') => match self.current() {
@@ -705,6 +733,15 @@ impl App {
                 Some(_) => self.notice = Some((tr("Solo puedes editar los juegos que has añadido tú", "You can only edit games you added yourself").into(), true)),
                 None => {}
             },
+            KeyCode::Char('c') => {
+                self.leave_runs();
+                self.open_folders(None);
+            }
+            KeyCode::Char('f') => {
+                if let Some(game) = self.selected().map(|r| (r.game.id, r.game.name.clone())) {
+                    self.open_folders(Some(game));
+                }
+            }
             KeyCode::Char('/') => {
                 self.leave_runs();
                 self.prompt = Some(Prompt::Filter);
@@ -753,7 +790,12 @@ impl App {
             KeyCode::Char('x') | KeyCode::Delete => {
                 self.confirm = match self.focus {
                     Focus::Runs => self.selected_run().map(|r| Confirm::DeleteRun(r.id)),
-                    Focus::List => self.selected().filter(|r| r.status.is_some()).map(|r| Confirm::RemoveGame(r.game.id)),
+                    // Inside a folder it takes the game out of the folder, not out of the list.
+                    Focus::List => match &self.folder {
+                        Some(f) if f.mine => self.selected().map(|r| Confirm::RemoveFromFolder(f.id, r.game.id)),
+                        Some(_) => None,
+                        None => self.selected().filter(|r| r.status.is_some()).map(|r| Confirm::RemoveGame(r.game.id)),
+                    },
                 }
             }
             _ => {}
@@ -799,6 +841,10 @@ impl App {
         match confirm {
             Confirm::RemoveGame(id) => self.spawn(move |api| Msg::Saved(api.remove(id), ("Juego quitado de tu lista", "Game removed from your list"))),
             Confirm::DeleteRun(id) => self.spawn(move |api| Msg::Saved(api.delete_playthrough(id), ("Partida borrada", "Playthrough deleted"))),
+            Confirm::DeleteFolder(id) => self.spawn(move |api| Msg::FoldersChanged(api.delete_folder(id), ("Carpeta borrada", "Folder deleted"))),
+            Confirm::RemoveFromFolder(folder, game) => {
+                self.spawn(move |api| Msg::FoldersChanged(api.set_in_folder(folder, game, false), ("Quitado de la carpeta", "Removed from the folder")))
+            }
             Confirm::SignOut => {
                 let old = self.api.clone();
                 thread::spawn(move || old.sign_out());
@@ -933,7 +979,7 @@ mod tests {
 
     fn detail(id: i64) -> GameDetail {
         let game = row(id, "x", Status::Played, &[]).game;
-        GameDetail { game, editable: false, status: None, playthroughs: vec![], available_tags: vec![] }
+        GameDetail { game, editable: false, status: None, playthroughs: vec![], available_tags: vec![], folder_ids: vec![] }
     }
 
     fn app() -> App {
@@ -1027,6 +1073,49 @@ mod tests {
         assert_eq!(names(&app).len(), 2, "Esc clears the filter first");
         press(&mut app, KeyCode::Esc);
         assert_eq!(names(&app).len(), 3, "then goes back to the library, unfiltered");
+    }
+
+    #[test]
+    fn folders_open_as_a_list_and_games_can_be_put_in_them() {
+        let folder = |id, name: &str, mine| Folder {
+            id,
+            name: name.into(),
+            public: !mine,
+            owner: "bob".into(),
+            mine,
+        };
+        let mut app = app();
+        press(&mut app, KeyCode::Char('c'));
+        app.message(Msg::Folders(None, Ok((vec![folder(7, "Verano", true), folder(8, "Saga", false)], vec![]))));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Char('x'));
+        assert!(app.confirm.is_none(), "other people's collections cannot be deleted");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.menu.is_none() && app.searching);
+        app.message(Msg::Folder(8, Ok((folder(8, "Saga", false), vec![row(2, "Hades", Status::Played, &[])]))));
+        assert_eq!(names(&app), ["Hades"]);
+        press(&mut app, KeyCode::Char('x'));
+        assert!(app.confirm.is_none(), "nor changed");
+
+        press(&mut app, KeyCode::Char('f'));
+        app.message(Msg::Folders(None, Ok((vec![], vec![]))));
+        assert!(!app.menu.as_ref().unwrap().loaded, "a late listing for another menu is ignored");
+        app.message(Msg::Folders(Some(2), Ok((vec![folder(7, "Verano", true)], vec![7]))));
+        assert!(app.menu.as_ref().unwrap().inside.contains(&7));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        for size in [(1, 1), (30, 8), (80, 24)] {
+            terminal.backend_mut().resize(size.0, size.1);
+            terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        }
+        press(&mut app, KeyCode::Char('n'));
+        press(&mut app, KeyCode::Char('q'));
+        assert_eq!(app.menu.as_ref().unwrap().naming.as_ref().unwrap().1.text(), "q");
+        terminal.draw(|f| crate::ui::draw(f, &mut app)).unwrap();
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.folder.is_none());
+        assert_eq!(names(&app).len(), 3);
     }
 
     #[test]
