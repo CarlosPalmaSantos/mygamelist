@@ -40,6 +40,12 @@ export function SearchPage() {
     placeholderData: keepPreviousData,
   });
 
+  const addButton = (
+    <Box sx={{ textAlign: "center", pt: 2 }}>
+      <Button variant="outlined" startIcon={<AddIcon />} onClick={() => setAdding(true)}>¿No está? Añádelo a mano</Button>
+    </Box>
+  );
+
   return (
     <Page narrow>
       <TextField
@@ -57,7 +63,7 @@ export function SearchPage() {
         }}
       />
       {q === "" ? (
-        <Empty title="Busca un juego para marcarlo">Aparecen los de IGDB y los que habéis añadido a mano.</Empty>
+        <Empty title="Busca un juego para marcarlo">Aparecen los de IGDB y los que habéis añadido a mano.{addButton}</Empty>
       ) : (
         <Loaded query={query}>
           {({ source, games }) => (
@@ -83,14 +89,12 @@ export function SearchPage() {
                   </ButtonBase>
                 </Paper>
               ))}
-              {!games.length && <Empty title={`Sin resultados para «${q}»`}>Prueba con el título original.</Empty>}
+              {!games.length && <Empty title={`Sin resultados para «${q}»`}>Prueba con el título original.{addButton}</Empty>}
+              {games.length > 0 && addButton}
             </Stack>
           )}
         </Loaded>
       )}
-      <Box sx={{ textAlign: "center", mt: 3 }}>
-        <Button startIcon={<AddIcon />} onClick={() => setAdding(true)}>¿No está? Añádelo a mano</Button>
-      </Box>
       {adding && (
         <GameDialog game={null} initialName={text.trim()} onClose={() => setAdding(false)} onSaved={(game) => navigate(`/game/${game.id}`)} />
       )}

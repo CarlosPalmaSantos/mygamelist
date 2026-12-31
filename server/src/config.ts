@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
 // In the repo this file runs from server/src or server/dist; in a release,
@@ -6,12 +6,18 @@ import { basename, join, resolve } from "node:path";
 const here = import.meta.dirname;
 const root = ["src", "dist"].includes(basename(here)) ? resolve(here, "../..") : here;
 
+/** The environment before reading .env, so that a restart reads .env again. */
+export const initialEnv = { ...process.env };
+
 const envFile = join(root, ".env");
 if (existsSync(envFile)) process.loadEnvFile(envFile);
 
 const env = process.env;
+const versionFile = join(root, "VERSION");
 
 export const config = {
+  /** Written by scripts/release.mjs. */
+  version: existsSync(versionFile) ? readFileSync(versionFile, "utf8").trim() : "dev",
   port: Number(env.PORT || 3000),
   host: env.HOST || "0.0.0.0",
   dataDir: resolve(root, env.DATA_DIR || "data"),

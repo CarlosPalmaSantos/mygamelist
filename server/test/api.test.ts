@@ -16,7 +16,7 @@ function setup(opts: { registrationOpen?: boolean; igdb?: boolean } = {}) {
   const db = openDb(":memory:");
   const keys = opts.igdb === false ? "" : "test-id";
   const igdb = new IgdbClient({ clientId: keys, clientSecret: keys, apiUrl: mock.url, tokenUrl: `${mock.url}/token` });
-  const { app, store } = createApp(db, igdb, { registrationOpen: opts.registrationOpen ?? true });
+  const { app, store } = createApp(db, igdb, { registrationOpen: opts.registrationOpen ?? true, version: "test" });
   const call = async <T = any>(method: string, path: string, body?: unknown, token?: string) => {
     const res = await app.request(path, {
       method,

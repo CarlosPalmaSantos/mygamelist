@@ -18,7 +18,7 @@ Everything comes ready to use in the [latest release](https://github.com/CarlosP
 
 | File | For |
 | --- | --- |
-| [`mygamelist-server.tar.gz`](https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist-server.tar.gz) | Server with the web client, for Termux or any computer with Node 24 or newer |
+| [`mygamelist-server.tar.gz`](https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist-server.tar.gz) | Server with the web client, for Termux or any Linux computer with Node 24 or newer |
 | [`mygamelist.apk`](https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist.apk) | Android app |
 | [`mygamelist-tui-linux-x64.tar.gz`](https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist-tui-linux-x64.tar.gz) | Terminal client for Linux on Intel or AMD |
 | [`mygamelist-tui-linux-arm64.tar.gz`](https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist-tui-linux-arm64.tar.gz) | Terminal client for Linux on ARM, such as a Raspberry Pi |
@@ -38,18 +38,33 @@ Everyone on the server finds them, and only the user who added a game can edit o
 ## Run the server in Termux
 
 ```bash
-pkg install nodejs-lts
-curl -LO https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/mygamelist-server.tar.gz
-tar xzf mygamelist-server.tar.gz
+pkg install nodejs-lts curl
+curl -LO https://github.com/CarlosPalmaSantos/mygamelist/releases/latest/download/update.sh
+sh update.sh
+```
+
+This installs it in `mygamelist-server`. Add your IGDB keys to its `.env` file, then start it:
+
+```bash
 cd mygamelist-server
-cp .env.example .env   # and add your IGDB keys
 ./start.sh
 ```
 
 Open `http://localhost:3000` on the phone, or the phone's address from another device.
 Run `termux-wake-lock` first to keep it alive with the screen off.
 
-To update, download and unpack the new release over the old folder. Your data is in `data/` and `.env`, which the release does not contain.
+### Update
+
+Run this in the server's folder, for example from a second Termux session:
+
+```bash
+./update.sh
+```
+
+It downloads the latest release and restarts the server, keeping `data/` and `.env`.
+Version 1.0.0 does not include it, so download it into that folder once with the `curl` command above.
+The Cuenta page of the web client shows the version the server is running.
+
 Stop the server before copying `data/` as a backup.
 
 ### Settings (`.env`)

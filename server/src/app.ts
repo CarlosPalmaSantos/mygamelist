@@ -80,7 +80,7 @@ function nameField(value: unknown): string {
   return name;
 }
 
-export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrationOpen: boolean }) {
+export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrationOpen: boolean; version: string }) {
   const store = new GameStore(db, igdb);
   const limiter = new LoginLimiter();
   const app = new Hono<Env>();
@@ -116,7 +116,7 @@ export function createApp(db: DatabaseSync, igdb: IgdbClient, opts: { registrati
     return value;
   };
 
-  app.get("/api/health", (c) => c.json({ ok: true, igdb: igdb.configured }));
+  app.get("/api/health", (c) => c.json({ ok: true, version: opts.version, igdb: igdb.configured }));
 
   app.post("/api/auth/register", async (c) => {
     const { username, password } = await body(c);

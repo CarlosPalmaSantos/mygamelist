@@ -5,6 +5,7 @@ import ToggleButton from "@mui/material/ToggleButton";
 import ToggleButtonGroup from "@mui/material/ToggleButtonGroup";
 import Typography from "@mui/material/Typography";
 import { useColorScheme } from "@mui/material/styles";
+import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { api, getSession } from "../api.ts";
 import { Page } from "../components/Page.tsx";
@@ -17,6 +18,7 @@ export function AccountPage() {
   const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
   const toast = useToast();
+  const version = useQuery({ queryKey: ["version"], queryFn: api.serverVersion });
   const change = useAction(api.changePassword, () => {
     setCurrent("");
     setPassword("");
@@ -33,6 +35,7 @@ export function AccountPage() {
         <div>
           <Typography variant="h4" component="h1">{session?.user.username}</Typography>
           <Typography color="text.secondary">{session?.server || window.location.origin}</Typography>
+          {version.data && <Typography color="text.secondary">Versión del servidor: {version.data}</Typography>}
         </div>
         <Stack spacing={1.5}>
           <Typography variant="h6" component="h2">Tema</Typography>

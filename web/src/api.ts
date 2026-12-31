@@ -95,6 +95,8 @@ export const api = {
   },
   changePassword: (current: string, password: string) => request<void>("PUT", "/auth/password", { current, password }),
 
+  serverVersion: async () => (await request<{ version?: string }>("GET", "/health")).version ?? "anterior a la 1.1",
+
   library: () => request<LibraryEntry[]>("GET", "/library"),
   search: (q: string) => request<SearchResult>("GET", `/games/search?q=${encodeURIComponent(q)}`),
   game: (id: number) => request<GameDetail>("GET", `/games/${id}`),
