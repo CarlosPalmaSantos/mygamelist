@@ -1077,7 +1077,7 @@ mod tests {
 
     #[test]
     fn folders_open_as_a_list_and_games_can_be_put_in_them() {
-        let folder = |id, name: &str, mine| Folder {
+        let folder = |id: i64, name: &str, mine: bool| Folder {
             id,
             name: name.into(),
             public: !mine,
