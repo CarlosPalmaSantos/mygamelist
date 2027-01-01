@@ -183,6 +183,36 @@ const MIGRATIONS = [
     PRIMARY KEY (user_id, collection_id, game_id)
   ) STRICT, WITHOUT ROWID;
   `,
+  `
+  -- A row means the user is playing through the collection, in one of its orders or by release date (NULL).
+  CREATE TABLE collection_runs (
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    collection_id INTEGER NOT NULL REFERENCES collections ON DELETE CASCADE,
+    order_id INTEGER REFERENCES collection_orders ON DELETE SET NULL,
+    secondary INTEGER NOT NULL,
+    PRIMARY KEY (user_id, collection_id)
+  ) STRICT, WITHOUT ROWID;
+
+  -- Games the user will not play on their way through a collection.
+  CREATE TABLE collection_skips (
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    collection_id INTEGER NOT NULL REFERENCES collections ON DELETE CASCADE,
+    game_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, collection_id, game_id)
+  ) STRICT, WITHOUT ROWID;
+
+  -- Collections are now listed by release date. Those sorted by hand keep that as an order of its own.
+  INSERT OR IGNORE INTO collection_orders (collection_id, name)
+    SELECT DISTINCT collection_id, 'Orden anterior' FROM (
+      SELECT cg.collection_id,
+        row_number() OVER (PARTITION BY cg.collection_id ORDER BY cg.position) AS hand,
+        row_number() OVER (PARTITION BY cg.collection_id ORDER BY g.release_date IS NULL, g.release_date, g.name) AS dated
+      FROM collection_games cg JOIN games g ON g.id = cg.game_id
+    ) WHERE hand <> dated;
+  INSERT OR IGNORE INTO order_games (order_id, game_id, position)
+    SELECT o.id, cg.game_id, cg.position FROM collection_orders o JOIN collection_games cg ON cg.collection_id = o.collection_id
+    WHERE o.name = 'Orden anterior';
+  `,
 ];
 
 /** `version` stops at an older schema, to test upgrading from it. */

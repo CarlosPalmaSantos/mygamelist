@@ -3,6 +3,7 @@ import type {
   Collection,
   CollectionChanges,
   CollectionDetail,
+  CollectionRun,
   Folder,
   FolderDetail,
   FolderInput,
@@ -135,6 +136,9 @@ export const api = {
   collection: (id: number) => request<CollectionDetail>("GET", `/collections/${id}`),
   versions: (gameId: number) => request<Game[]>("GET", `/games/${gameId}/versions`),
   pickVersion: (id: number, game: number, version: number | null) => request<void>("PUT", `/collections/${id}/versions/${game}`, { version }),
+  play: (id: number, run: CollectionRun) => request<void>("PUT", `/collections/${id}/run`, run),
+  stopPlaying: (id: number) => request<void>("DELETE", `/collections/${id}/run`),
+  skip: (id: number, game: number, on: boolean) => request<void>(on ? "PUT" : "DELETE", `/collections/${id}/skips/${game}`),
   saveCollection: (id: number | null, changes: CollectionChanges) =>
     id === null ? request<Collection>("POST", "/collections", changes) : request<Collection>("PATCH", `/collections/${id}`, changes),
   deleteCollection: (id: number) => request<void>("DELETE", `/collections/${id}`),

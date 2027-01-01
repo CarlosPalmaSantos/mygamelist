@@ -127,6 +127,12 @@ fn draw_tabs(frame: &mut Frame, app: &App, area: Rect) {
             Open::Folder(f) => &f.name,
             Open::Collection(detail) => {
                 let c = &detail.collection;
+                if let Some(run) = detail.run {
+                    let order = detail.orders.iter().find(|o| Some(o.id) == run.order).map_or(tr("por fecha", "by date"), |o| &o.name);
+                    let next = detail.upcoming.first().and_then(|id| detail.ordered(None).into_iter().find(|r| detail.place_of(r.game.id) == *id));
+                    let next = next.map_or_else(|| tr("nada pendiente", "nothing left").to_owned(), |r| r.game.name);
+                    about += &trf!(" · ▶ {order}: {next}", " · ▶ {order}: {next}");
+                }
                 if !c.mine {
                     let owner = &c.owner;
                     about += &trf!(" · de {owner}", " · by {owner}");
@@ -203,7 +209,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         };
         let order = match open {
             Open::Collection(d) if !d.orders.is_empty() => {
-                let name = d.orders.iter().find(|o| Some(o.id) == app.order).map_or(tr("Todos", "All"), |o| &o.name);
+                let name = d.orders.iter().find(|o| Some(o.id) == app.order).map_or(tr("Por fecha", "By date"), |o| &o.name);
                 format!("· {name} (o) ")
             }
             _ => String::new(),
@@ -238,7 +244,13 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     // A collection numbers its games, and a filter must not renumber them.
     let position = |id: i64| match &app.open {
         Some(Open::Collection(d)) => {
-            let mark = if d.secondary.contains(&d.place_of(id)) { "◇ " } else { "" };
+            let place = d.place_of(id);
+            // Secondary games hang from the list, and the next one to play points at itself.
+            let mark = match (d.upcoming.first() == Some(&place), d.secondary.contains(&place)) {
+                (true, _) => "▶ ",
+                (false, true) => "  ↳ ",
+                (false, false) => "",
+            };
             app.results.iter().flatten().position(|r| r.game.id == id).map_or(String::new(), |i| format!("{}. {mark}", i + 1))
         }
         _ => String::new(),
@@ -253,7 +265,16 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
                 Some(Open::Collection(d)) => d.versions.get(&d.place_of(r.game.id)).map_or(String::new(), |v| format!(" ⇄{}", v.others.len() + 1)),
                 _ => String::new(),
             };
-            TableRow::new([Cell::new(position(r.game.id) + &r.game.name + &versions), Cell::new(extra.dark_gray()), Cell::new(year.to_owned().dark_gray()), Cell::new(status)])
+            let (mut dim, mut skipped) = (false, "");
+            if let Some(Open::Collection(d)) = &app.open {
+                let place = d.place_of(r.game.id);
+                dim = d.secondary.contains(&place) && d.upcoming.first() != Some(&place);
+                if d.skipped.contains(&place) {
+                    (dim, skipped) = (true, tr(" (saltado)", " (skipped)"));
+                }
+            }
+            let name = Cell::new(position(r.game.id) + &r.game.name + &versions + skipped);
+            TableRow::new([if dim { name.dark_gray() } else { name }, Cell::new(extra.dark_gray()), Cell::new(year.to_owned().dark_gray()), Cell::new(status)])
         }),
         [Constraint::Fill(1), Constraint::Length(3), Constraint::Length(4), Constraint::Length(12)],
     )
@@ -381,7 +402,7 @@ fn draw_bottom(frame: &mut Frame, app: &App, area: Rect) {
                 Some(Open::Collection(d)) if d.collection.can_edit => tr("editar", "edit"),
                 _ => tr("proponer", "propose"),
             };
-            keys(&[help, ("o", tr("orden", "order")), ("v", tr("versión", "version")), ("m", tr("seguir", "follow")), ("E", edit), ("P", tr("propuestas", "proposals")), ("1-6", tr("estado", "status")), ("Esc", tr("volver", "back"))])
+            keys(&[help, ("p", tr("jugar", "play")), ("S", tr("saltar", "skip")), ("o", tr("orden", "order")), ("O", tr("órdenes", "orders")), ("v", tr("versión", "version")), ("m", tr("seguir", "follow")), ("E", edit), ("P", tr("propuestas", "proposals")), ("1-6", tr("estado", "status")), ("Esc", tr("volver", "back"))])
         }
         (None, Focus::List) => keys(&[
             help,
@@ -635,6 +656,8 @@ fn draw_help(frame: &mut Frame) {
     key("c", tr("colecciones", "collections"));
     key("m  E  P", tr("en una colección: seguir, editar, propuestas", "in a collection: follow, edit, proposals"));
     key("o  v", tr("en una colección: orden, versión", "in a collection: order, version"));
+    key("p  i  S", tr("jugarla, con secundarios, saltar", "play it, with secondary, skip"));
+    key("O  V", tr("editar órdenes o versiones", "edit orders or versions"));
     key("F", tr("mis carpetas", "my folders"));
     key("f", tr("meter el juego en carpetas", "put the game in folders"));
     key("o", tr("cambiar el orden de la lista", "change the order of the list"));
@@ -670,6 +693,7 @@ fn draw_collections(frame: &mut Frame, menu: &CollectionMenu) {
         let items = menu.items.iter().map(|c| {
             let (done, games, owner) = (c.done, c.games, &c.owner);
             let mark = if c.following { "★ " } else { "  " };
+            let mark = if c.playing { "▶ " } else { mark };
             let mut spans = vec![mark.fg(Color::Yellow), c.name.clone().into(), format!("  {done}/{games}").dark_gray()];
             if c.extras > 0 {
                 let (done, extras) = (c.extras_done, c.extras);
@@ -681,6 +705,10 @@ fn draw_collections(frame: &mut Frame, menu: &CollectionMenu) {
             if c.pending > 0 {
                 let n = c.pending;
                 spans.push(trf!("  {n} por revisar", "  {n} to review").fg(Color::Green));
+            }
+            if let Some(next) = &c.next {
+                let name = &next.name;
+                spans.push(trf!("  siguiente: {name}", "  next: {name}").fg(ACCENT));
             }
             ListItem::new(Line::from(spans))
         });
@@ -732,7 +760,7 @@ fn proposal_lines(p: &Proposal, orders: &[Order]) -> Vec<String> {
     if let Some(text) = &c.description {
         lines.push(trf!("Descripción: {text}", "Description: {text}"));
     }
-    for (ids, es, en) in [(&c.add, "Añadir", "Add"), (&c.remove, "Quitar", "Remove"), (&c.order, "Reordenar la lista", "Reorder the list"), (&c.secondary, "Pasar a secundarios", "Make secondary"), (&c.main, "Pasar a principales", "Make main")] {
+    for (ids, es, en) in [(&c.add, "Añadir", "Add"), (&c.remove, "Quitar", "Remove"), (&c.secondary, "Pasar a secundarios", "Make secondary"), (&c.main, "Pasar a principales", "Make main")] {
         if !ids.is_empty() {
             lines.push(format!("{}: {}", tr(es, en), names(ids)));
         }
@@ -855,7 +883,9 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
         return draw_editor_versions(frame, editor, place, notice);
     }
     let area = popup(frame, 76, 28);
-    let title = if editor.proposing() {
+    let title = if editor.orders_only {
+        tr(" Órdenes de juego ", " Play orders ")
+    } else if editor.proposing() {
         tr(" Proponer cambios ", " Propose changes ")
     } else if editor.before.is_some() {
         tr(" Editar colección ", " Edit collection ")
@@ -870,13 +900,14 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
 
     let note = if editor.proposing() { 1 } else { 0 };
     let all = editor.tab == 0;
+    let form = !editor.orders_only;
     let [top, tabs, games_title, games, search, found, note_area, foot] = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Length(1),
+        Constraint::Length(if form { 3 } else { 0 }),
+        Constraint::Length(u16::from(!form)),
         Constraint::Length(1),
         Constraint::Fill(3),
-        Constraint::Length(u16::from(all)),
-        Constraint::Fill(if all { 2 } else { 0 }),
+        Constraint::Length(u16::from(form)),
+        Constraint::Fill(if form { 2 } else { 0 }),
         Constraint::Length(note),
         Constraint::Length(2),
     ])
@@ -886,7 +917,7 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
         field_line(tr("Descripción", "Description"), &editor.description, focused(EditorFocus::Description), false),
     ];
     frame.render_widget(Paragraph::new(fields), top);
-    let names = std::iter::once(tr("Todos", "All").to_owned()).chain(editor.orders.iter().map(|o| match o.name.text() {
+    let names = std::iter::once(tr("Por fecha", "By date").to_owned()).chain(editor.orders.iter().map(|o| match o.name.text() {
         name if name.is_empty() => tr("(sin nombre)", "(unnamed)").to_owned(),
         name => name,
     }));
@@ -901,7 +932,7 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
     }
     frame.render_widget(Line::from(spans), tabs);
     match editor.tab.checked_sub(1) {
-        None => frame.render_widget(heading(tr("Juegos, en orden (◇ secundario)", "Games, in order (◇ secondary)"), focused(EditorFocus::Games)), games_title),
+        None => frame.render_widget(heading(if form { tr("Juegos, por fecha (◇ secundario)", "Games, by date (◇ secondary)") } else { tr("Todos los juegos; n crea un orden", "Every game; n makes an order") }, focused(EditorFocus::Games)), games_title),
         Some(i) => frame.render_widget(field_line(tr("Nombre del orden", "Order name"), &editor.orders[i].name, focused(EditorFocus::OrderName), false), games_title),
     }
     let selected = |on: bool, at: usize| ListState::default().with_selected(on.then_some(at));
@@ -918,7 +949,7 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
         }
     });
     frame.render_stateful_widget(List::new(items).highlight_style(highlight), games, &mut selected(focused(EditorFocus::Games), editor.at));
-    if all {
+    if form {
         frame.render_widget(field_line(tr("Buscar juego", "Find a game"), &editor.search, focused(EditorFocus::Search), false), search);
     if editor.searching {
         frame.render_widget(tr("  Buscando…", "  Searching…").dark_gray(), found);
@@ -943,10 +974,11 @@ fn draw_editor(frame: &mut Frame, editor: &Editor, notice: Option<&(String, bool
                 EditorFocus::Tabs => {
                     list.extend([("← →", tr("elegir", "choose")), ("n", tr("nuevo orden", "new order"))]);
                     if !all {
+                        list.push(("c", tr("copiar", "copy")));
                         list.push(("x", tr("borrar orden", "delete order")));
                     }
                 }
-                EditorFocus::Games if all => list.extend([("K J", tr("subir, bajar", "move up, down")), ("s", tr("secundario", "secondary")), ("v", tr("versiones", "versions")), ("x", tr("quitar", "remove"))]),
+                EditorFocus::Games if form => list.extend([("s", tr("secundario", "secondary")), ("v", tr("versiones", "versions")), ("x", tr("quitar", "remove"))]),
                 EditorFocus::Games => list.extend([("K J", tr("subir, bajar", "move up, down")), (tr("Espacio", "Space"), tr("meter o sacar", "put in or take out"))]),
                 EditorFocus::Search => list.push(("Enter", tr("buscar", "search"))),
                 EditorFocus::Found => list.push(("Enter", tr("añadir o quitar", "add or remove"))),

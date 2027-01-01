@@ -77,6 +77,10 @@ pub struct Editor {
     pub focus: EditorFocus,
     pub searching: bool,
     pub busy: bool,
+    /// Editing the play orders, which have a screen of their own.
+    pub orders_only: bool,
+    /// Opened straight on a game's versions, so leaving them closes the editor.
+    pub direct: bool,
 }
 
 impl Editor {
@@ -110,6 +114,8 @@ impl Editor {
             focus: EditorFocus::Name,
             searching: false,
             busy: false,
+            orders_only: false,
+            direct: false,
         }
     }
 
@@ -124,8 +130,6 @@ impl Editor {
         let ids: Vec<i64> = self.games.iter().map(|g| g.id).collect();
         let add: Vec<i64> = ids.iter().copied().filter(|id| !old.contains(id)).collect();
         let remove = old.iter().copied().filter(|id| !ids.contains(id)).collect();
-        // Without an order, the server appends what is new after what stays.
-        let appended: Vec<i64> = old.iter().copied().filter(|id| ids.contains(id)).chain(add.iter().copied()).collect();
         let was_secondary = |id: &i64| self.before.as_ref().is_some_and(|b| b.secondary.contains(id));
         let secondary = ids.iter().copied().filter(|id| self.secondary.contains(id) && !was_secondary(id)).collect();
         let main = ids.iter().copied().filter(|id| !self.secondary.contains(id) && was_secondary(id)).collect();
@@ -167,7 +171,6 @@ impl Editor {
             description: (description != old_description).then_some(description),
             add,
             remove,
-            order: if appended == ids { vec![] } else { ids },
         }
     }
 
@@ -182,9 +185,15 @@ impl Editor {
         if let Some(i) = list.iter().position(|v| v.id == game.id) {
             list.remove(i);
         } else {
-            let elsewhere = self.games.iter().any(|g| g.id == game.id || self.versions_of(g.id).iter().any(|v| v.id == game.id));
-            if elsewhere || list.len() >= MAX_VERSIONS {
+            let elsewhere = self.games.iter().any(|g| g.id != place && self.versions_of(g.id).iter().any(|v| v.id == game.id));
+            if game.id == place || elsewhere || list.len() >= MAX_VERSIONS {
                 return false;
+            }
+            // A game with a place of its own gives it up, and brings its versions along.
+            if self.games.iter().any(|g| g.id == game.id) {
+                list.extend(self.versions_of(game.id).into_iter().cloned());
+                self.games.retain(|g| g.id != game.id);
+                self.at = self.at.min(self.games.len().saturating_sub(1));
             }
             list.push(game);
         }
@@ -242,14 +251,15 @@ impl Editor {
     fn step(&mut self, by: isize) {
         use EditorFocus::{Description, Found, Games, Name, Note, OrderName, Search, Tabs};
         let all = self.tab == 0;
+        let (orders, form) = (self.orders_only, !self.orders_only);
         let order: Vec<EditorFocus> = [
-            Some(Name),
-            Some(Description),
-            (!self.games.is_empty() || !self.orders.is_empty()).then_some(Tabs),
-            (!all).then_some(OrderName),
-            (!self.games.is_empty()).then_some(Games),
-            all.then_some(Search),
-            (all && !self.found.is_empty()).then_some(Found),
+            form.then_some(Name),
+            form.then_some(Description),
+            orders.then_some(Tabs),
+            (orders && !all).then_some(OrderName),
+            (!self.games.is_empty() && (form || !all)).then_some(Games),
+            form.then_some(Search),
+            (form && !self.found.is_empty()).then_some(Found),
             self.proposing().then_some(Note),
         ]
         .into_iter()
@@ -269,12 +279,12 @@ impl Editor {
             KeyCode::Left | KeyCode::Char('h') => self.show_tab(self.tab.saturating_sub(1)),
             KeyCode::Right | KeyCode::Char('l') => self.show_tab(self.tab + 1),
             KeyCode::Char('n') if self.orders.len() < MAX_ORDERS => {
-                // Starting from the whole list is quicker than adding games one by one.
-                let games = self.games.iter().map(|g| g.id).collect();
-                self.orders.push(Draft { id: None, name: Input::default(), games });
+                // It starts empty: choosing the games in turn fills it.
+                self.orders.push(Draft { id: None, name: Input::default(), games: vec![] });
                 self.show_tab(self.orders.len());
                 self.focus = EditorFocus::OrderName;
             }
+            KeyCode::Char('c') if self.tab > 0 => self.copy_order(),
             KeyCode::Char('x') | KeyCode::Delete if self.tab > 0 => {
                 self.orders.remove(self.tab - 1);
                 self.show_tab(self.tab - 1);
@@ -285,20 +295,26 @@ impl Editor {
         }
     }
 
+    /// Fills the order on screen from the release dates, then from each other order in turn.
+    fn copy_order(&mut self) {
+        let current = self.tab - 1;
+        let sources: Vec<Vec<i64>> = std::iter::once(self.games.iter().map(|g| g.id).collect())
+            .chain((0..self.orders.len()).filter(|i| *i != current).map(|i| self.order_games(i)))
+            .filter(|games: &Vec<i64>| !games.is_empty())
+            .collect();
+        let now = self.order_games(current);
+        let next = sources.iter().position(|s| *s == now).map_or(0, |i| (i + 1) % sources.len());
+        if let Some(games) = sources.get(next) {
+            self.orders[current].games = games.clone();
+        }
+    }
+
     fn key_in_games(&mut self, key: KeyEvent) {
         let last = self.games.len().saturating_sub(1);
         match key.code {
             KeyCode::Up | KeyCode::Char('k') => self.at = self.at.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.at = (self.at + 1).min(last),
             _ if self.tab > 0 => self.key_in_order(key),
-            KeyCode::Char('K') if self.at > 0 => {
-                self.games.swap(self.at, self.at - 1);
-                self.at -= 1;
-            }
-            KeyCode::Char('J') if self.at < last => {
-                self.games.swap(self.at, self.at + 1);
-                self.at += 1;
-            }
             KeyCode::Char('s') => {
                 if let Some(id) = self.games.get(self.at).map(|g| g.id)
                     && !self.secondary.remove(&id)
@@ -403,6 +419,10 @@ impl App {
             Ok(detail) => {
                 // The version on screen may change, so keep to its place.
                 let place = self.selected().map(|r| detail.place_of(r.game.id));
+                // Opens on the order being played.
+                if self.open_detail().is_some_and(|d| d.rows.is_empty()) {
+                    self.order = detail.run.and_then(|r| r.order);
+                }
                 // It may have been deleted meanwhile.
                 self.order = self.order.filter(|id| detail.orders.iter().any(|o| o.id == *id));
                 self.results = Some(detail.ordered(self.order));
@@ -621,6 +641,76 @@ impl App {
         }
     }
 
+    /// Shows the versions of a game in the editor, with what may be one of them already searched for.
+    fn open_place(&mut self, place: i64) {
+        let Some(editor) = &mut self.editor else { return };
+        let Some(name) = editor.games.iter().find(|g| g.id == place).map(|g| g.name.clone()) else { return };
+        editor.place = Some(place);
+        editor.version_at = 0;
+        editor.search = Input::new(&name);
+        editor.found = vec![];
+        editor.focus = EditorFocus::Search;
+        editor.searching = true;
+        self.spawn(move |api| {
+            let found = api.versions(place).and_then(|mut games| {
+                for row in api.search(&name)?.0 {
+                    if !games.iter().any(|g| g.id == row.game.id) {
+                        games.push(row.game);
+                    }
+                }
+                games.retain(|g| g.id != place);
+                Ok((games.into_iter().map(|game| Row { game, status: None, playthroughs: 0, tags: vec![] }).collect(), true))
+            });
+            Msg::EditorFound(name, found)
+        });
+    }
+
+    pub(super) fn edit_versions(&mut self) {
+        let Some(id) = self.selected().map(|r| r.game.id) else { return };
+        let Some(place) = self.open_detail().map(|d| d.place_of(id)) else { return };
+        self.edit_open_collection();
+        if let Some(editor) = &mut self.editor {
+            editor.direct = true;
+            self.open_place(place);
+        }
+    }
+
+    pub(super) fn edit_orders(&mut self) {
+        self.edit_open_collection();
+        if let Some(editor) = &mut self.editor {
+            editor.orders_only = true;
+            editor.tab = usize::from(!editor.orders.is_empty());
+            editor.focus = EditorFocus::Tabs;
+        }
+    }
+
+    /// Starts playing in the order on screen, or stops if that is the one being played.
+    pub(super) fn toggle_playing(&mut self) {
+        let Some((id, run)) = self.open_detail().filter(|_| !self.searching).map(|d| (d.collection.id, d.run)) else { return };
+        let order = self.order;
+        if run.is_some_and(|r| r.order == order) {
+            self.spawn(move |api| Msg::CollectionsChanged(api.stop_playing(id), ("Has dejado de jugarla", "You stopped playing it")));
+        } else {
+            let secondary = run.is_none_or(|r| r.secondary);
+            self.spawn(move |api| Msg::CollectionsChanged(api.play(id, order, secondary), ("Jugando en este orden", "Playing in this order")));
+        }
+    }
+
+    pub(super) fn toggle_run_secondary(&mut self) {
+        let Some((id, Some(run))) = self.open_detail().map(|d| (d.collection.id, d.run)) else { return };
+        let done = if run.secondary { ("Se saltan los secundarios", "Secondary games are left out") } else { ("Con secundarios", "With secondary games") };
+        self.spawn(move |api| Msg::CollectionsChanged(api.play(id, run.order, !run.secondary), done));
+    }
+
+    pub(super) fn toggle_skip(&mut self) {
+        let Some(game) = self.selected().map(|r| r.game.id) else { return };
+        let Some(detail) = self.open_detail().filter(|_| !self.searching) else { return };
+        let (id, place) = (detail.collection.id, detail.place_of(game));
+        let on = !detail.skipped.contains(&place);
+        let done = if on { ("Juego saltado", "Game skipped") } else { ("Ya no se salta", "No longer skipped") };
+        self.spawn(move |api| Msg::CollectionsChanged(api.skip(id, place, on), done));
+    }
+
     fn editor_versions_key(&mut self, key: KeyEvent) {
         use EditorFocus::{Found, Games, Search};
         let Some(editor) = &mut self.editor else { return };
@@ -629,6 +719,8 @@ impl App {
         let order: Vec<EditorFocus> = [(count > 0).then_some(Games), Some(Search), (!editor.found.is_empty()).then_some(Found)].into_iter().flatten().collect();
         let at = order.iter().position(|f| *f == editor.focus).unwrap_or(0);
         match (key.code, editor.focus) {
+            (KeyCode::Esc, _) if editor.direct && editor.dirty() => self.confirm = Some(Confirm::Discard),
+            (KeyCode::Esc, _) if editor.direct => self.editor = None,
             (KeyCode::Esc, _) => editor.close_versions(),
             (KeyCode::Tab, _) => editor.focus = order[(at + 1) % order.len()],
             (KeyCode::BackTab, _) => editor.focus = order[(at + order.len() - 1) % order.len()],
@@ -664,19 +756,10 @@ impl App {
         if editor.place.is_some() && !(key.code == KeyCode::Char('s') && key.modifiers.contains(KeyModifiers::CONTROL)) {
             return self.editor_versions_key(key);
         }
-        if let (KeyCode::Char('v'), EditorFocus::Games, 0) = (key.code, editor.focus, editor.tab) {
-            let Some(place) = editor.games.get(editor.at).map(|g| g.id) else { return };
-            editor.place = Some(place);
-            editor.version_at = 0;
-            editor.search = Input::default();
-            editor.found = vec![];
-            editor.focus = EditorFocus::Search;
-            // What IGDB relates to the game, until something else is searched.
-            editor.searching = true;
-            self.spawn(move |api| {
-                let found = api.versions(place).map(|games| (games.into_iter().map(|game| Row { game, status: None, playthroughs: 0, tags: vec![] }).collect(), true));
-                Msg::EditorFound(String::new(), found)
-            });
+        if let (KeyCode::Char('v'), EditorFocus::Games, false) = (key.code, editor.focus, editor.orders_only) {
+            if let Some(place) = editor.games.get(editor.at).map(|g| g.id) {
+                self.open_place(place);
+            }
             return;
         }
         match (key.code, editor.focus) {
@@ -697,7 +780,10 @@ impl App {
                         editor.games.remove(i);
                         editor.at = editor.at.min(editor.games.len().saturating_sub(1));
                     }
-                    None => editor.games.push(game.clone()),
+                    None => {
+                        editor.games.push(game.clone());
+                        editor.games.sort_by_key(|g| (g.release_date.is_none(), g.release_date.clone(), g.name.clone()));
+                    }
                 }
             }
             (KeyCode::Enter, EditorFocus::Search) => self.editor_search(),

@@ -342,8 +342,6 @@ test("collections are shared, ordered and followed", async () => {
   assert.deepEqual([saga.games, saga.mine, saga.canEdit], [2, true, true]);
   const order = async () => (await bob("GET", `/api/collections/${saga.id}`)).json.items.map((g: Game) => g.id);
   assert.deepEqual(await order(), [METROID, HADES]);
-  await ana("PATCH", `/api/collections/${saga.id}`, { order: [HADES, METROID] });
-  assert.deepEqual(await order(), [HADES, METROID]);
 
   await bob("PUT", `/api/library/${METROID}`, { status: "platinum" });
   assert.equal((await bob("PUT", `/api/collections/${saga.id}/follow`)).status, 204);
@@ -366,7 +364,7 @@ test("anyone proposes changes; the author or an administrator decides", async ()
   const url = `/api/collections/${id}`;
 
   assert.equal((await bob("POST", `${url}/proposals`, { name: "Saga", add: [METROID] })).status, 400);
-  assert.equal((await bob("POST", `${url}/proposals`, { add: [HADES], order: [HADES], name: "Mejor", note: "falta" })).status, 204);
+  assert.equal((await bob("POST", `${url}/proposals`, { add: [HADES], name: "Mejor", note: "falta" })).status, 204);
   assert.equal((await ana("GET", "/api/collections")).json[0].pending, 1);
   assert.equal((await bob("GET", "/api/collections")).json[0].pending, 0);
   const [proposal] = (await ana("GET", url)).json.proposals;
@@ -378,7 +376,7 @@ test("anyone proposes changes; the author or an administrator decides", async ()
   assert.equal((await ana("POST", `${url}/proposals/${proposal.id}/reject`)).status, 409);
   const after = (await bob("GET", url)).json;
   assert.equal(after.name, "Mejor");
-  assert.deepEqual(after.items.map((g: Game) => g.id), [HADES, METROID]);
+  assert.deepEqual(after.items.map((g: Game) => g.id), [METROID, HADES]);
   assert.equal(after.proposals[0].status, "accepted");
   assert.equal((await ana("DELETE", `${url}/proposals/${proposal.id}`)).status, 403);
   assert.equal((await bob("DELETE", `${url}/proposals/${proposal.id}`)).status, 204);
@@ -498,4 +496,61 @@ test("a game of a collection can have other versions, and any of them completes 
   // Given a place of its own, it stops being a version.
   await ana("PATCH", url, { add: [OOT3D] });
   assert.deepEqual((await bob("GET", url)).json.items.map((g: { versions: unknown[] }) => g.versions.length), [0, 0]);
+});
+
+test("playing through a collection says what comes next, and games can be skipped", async () => {
+  const { register } = setup();
+  const ana = await register("ana");
+  const [CELESTE, HOLLOW] = [26226, 14593];
+  const { id } = (
+    await ana("POST", "/api/collections", { name: "Saga", add: [HADES, CELESTE, METROID, HOLLOW], secondary: [HOLLOW], orders: [{ name: "Raro", games: [HADES, METROID] }] })
+  ).json;
+  const url = `/api/collections/${id}`;
+  const get = async () => (await ana("GET", url)).json;
+  let detail = await get();
+  assert.deepEqual(detail.items.map((g: Game) => g.id), [METROID, HOLLOW, CELESTE, HADES], "by release date");
+  assert.deepEqual([detail.run, detail.upcoming], [null, []]);
+
+  assert.equal((await ana("PUT", `${url}/run`, {})).status, 204);
+  assert.deepEqual((await get()).upcoming, [METROID, HOLLOW]);
+  await ana("PUT", `${url}/run`, { secondary: false });
+  await ana("PUT", `${url}/skips/${CELESTE}`);
+  assert.deepEqual((await get()).upcoming, [METROID, HADES]);
+  await ana("PUT", `/api/library/${METROID}`, { status: "played" });
+  const [listed] = (await ana("GET", "/api/collections")).json;
+  assert.deepEqual([listed.playing, listed.following, listed.next.id], [true, true, HADES]);
+  await ana("DELETE", `${url}/skips/${CELESTE}`);
+  assert.deepEqual((await get()).upcoming, [CELESTE, HADES]);
+
+  const order = (await get()).orders[0].id;
+  await ana("PUT", `${url}/run`, { order });
+  assert.deepEqual((await get()).upcoming, [HADES]);
+  await ana("PATCH", url, { orders: [{ id: order, delete: true }] });
+  detail = await get();
+  assert.deepEqual([detail.run.order, detail.upcoming], [null, [HOLLOW, CELESTE]]);
+
+  // A game turned into a version of another leaves its place in the orders to it.
+  await ana("PATCH", url, { orders: [{ name: "Uno", games: [CELESTE] }] });
+  await ana("PATCH", url, { remove: [CELESTE], versions: [{ game: HADES, alternatives: [CELESTE] }] });
+  assert.deepEqual((await get()).orders[0].games, [HADES]);
+
+  await ana("DELETE", `${url}/run`);
+  assert.equal((await get()).run, null);
+});
+
+test("collections sorted by hand keep that order when listed by date", () => {
+  const path = join(mkdtempSync(join(tmpdir(), "mgl-")), "old.db");
+  const old = openDb(path, 6);
+  old.exec(`
+    INSERT INTO users (id, username, password, created_at) VALUES (1, 'ana', 'x', 1);
+    INSERT INTO games (id, name, release_date, genres, platforms, synced_at) VALUES (1, 'Old', '1990-01-01', '[]', '[]', 0), (2, 'New', '2000-01-01', '[]', '[]', 0);
+    INSERT INTO collections VALUES (1, 1, 'Hand', '', 0), (2, 1, 'Dated', '', 0);
+    INSERT INTO collection_games VALUES (1, 2, 1, 0), (1, 1, 2, 0), (2, 1, 1, 0), (2, 2, 2, 0);
+  `);
+  old.close();
+  const db = openDb(path);
+  const rows = (sql: string) => db.prepare(sql).all().map((r) => Object.values(r));
+  assert.deepEqual(rows("SELECT collection_id, name FROM collection_orders"), [[1, "Orden anterior"]]);
+  assert.deepEqual(rows("SELECT game_id FROM order_games ORDER BY position"), [[2], [1]]);
+  db.close();
 });

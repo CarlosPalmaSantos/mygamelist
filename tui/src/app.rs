@@ -824,6 +824,11 @@ impl App {
             },
             KeyCode::Char('m') => self.toggle_follow(),
             KeyCode::Char('v') => self.show_versions(),
+            KeyCode::Char('V') => self.edit_versions(),
+            KeyCode::Char('O') => self.edit_orders(),
+            KeyCode::Char('p') => self.toggle_playing(),
+            KeyCode::Char('i') => self.toggle_run_secondary(),
+            KeyCode::Char('S') => self.toggle_skip(),
             KeyCode::Char('E') => self.edit_open_collection(),
             KeyCode::Char('P') => self.show_proposals(),
             KeyCode::Char('/') => {
@@ -1061,7 +1066,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
-    use crate::api::{Changes, Game, Order, OrderChange, Proposal, VersionChange, Versions};
+    use crate::api::{Changes, Game, Order, OrderChange, Proposal, Run, VersionChange, Versions};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn row(id: i64, name: &str, status: Status, tags: &[&str]) -> Row {
@@ -1228,6 +1233,9 @@ mod tests {
             secondary: HashSet::new(),
             orders: vec![Order { id: 5, name: "Historia".into(), games: vec![1] }],
             versions: HashMap::new(),
+            run: None,
+            upcoming: vec![],
+            skipped: HashSet::new(),
             proposals: vec![Proposal {
                 id: 3,
                 author: "eva".into(),
@@ -1265,13 +1273,10 @@ mod tests {
             press(&mut app, KeyCode::Char('E'));
             assert_eq!(app.editor.as_ref().unwrap().proposing(), !can_edit);
             assert_eq!(app.editor.as_ref().unwrap().changes(), Changes::default());
-            // To the games, and move the second one up.
-            press(&mut app, KeyCode::Tab);
+            // To the games, and down to the second one.
             press(&mut app, KeyCode::Tab);
             press(&mut app, KeyCode::Tab);
             press(&mut app, KeyCode::Down);
-            press(&mut app, KeyCode::Char('K'));
-            assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { order: vec![1, 2], ..Default::default() });
             press(&mut app, KeyCode::Char('x'));
             assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { remove: vec![1], ..Default::default() });
             // Search from inside and add what is found.
@@ -1311,29 +1316,68 @@ mod tests {
         press(&mut app, KeyCode::Esc);
         assert!(app.editor.is_none() && app.confirm.is_none(), "nothing to lose, nothing to ask");
         press(&mut app, KeyCode::Char('E'));
-        [KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Char('s')].into_iter().for_each(|k| press(&mut app, k));
+        [KeyCode::Tab, KeyCode::Tab, KeyCode::Char('s')].into_iter().for_each(|k| press(&mut app, k));
         assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { secondary: vec![2], ..Default::default() });
         press(&mut app, KeyCode::Char('s'));
+        press(&mut app, KeyCode::Esc);
 
-        // In the order: add the game it left out and play it first.
-        press(&mut app, KeyCode::BackTab);
-        press(&mut app, KeyCode::Right);
+        // The orders have their own screen: add the game one left out and play it first.
+        press(&mut app, KeyCode::Char('O'));
+        draws(&mut app);
         [KeyCode::Tab, KeyCode::Tab, KeyCode::Down, KeyCode::Char(' '), KeyCode::Char('K')].into_iter().for_each(|k| press(&mut app, k));
         let changed = OrderChange { id: Some(5), games: vec![2, 1], ..Default::default() };
         assert_eq!(app.editor.as_ref().unwrap().changes(), Changes { orders: vec![changed], ..Default::default() });
-        draws(&mut app);
 
-        // Delete it and make another.
+        // Delete it and make another, which starts empty and can copy the dates.
         press(&mut app, KeyCode::BackTab);
         press(&mut app, KeyCode::BackTab);
         press(&mut app, KeyCode::Char('x'));
         press(&mut app, KeyCode::Char('n'));
         typed(&mut app, "Corto");
+        assert!(app.editor.as_ref().unwrap().changes().orders[1].games.is_empty());
+        press(&mut app, KeyCode::BackTab);
+        press(&mut app, KeyCode::Char('c'));
         let orders = app.editor.as_ref().unwrap().changes().orders;
-        assert_eq!(orders.len(), 2);
         assert!(orders[0].delete);
         assert_eq!((orders[1].name.as_deref(), &orders[1].games), (Some("Corto"), &vec![2, 1]));
         draws(&mut app);
+    }
+
+    #[test]
+    fn playing_a_collection_shows_the_next_game() {
+        let mut detail = saga(true);
+        detail.run = Some(Run { order: Some(5), secondary: true });
+        detail.upcoming = vec![1];
+        detail.secondary.insert(2);
+        detail.skipped.insert(2);
+        let mut app = app();
+        press(&mut app, KeyCode::Char('c'));
+        app.message(Msg::Collections(Ok(vec![detail.collection.clone()])));
+        press(&mut app, KeyCode::Enter);
+        app.message(Msg::Collection(8, Ok(detail)));
+        assert_eq!(names(&app), ["Celeste"], "opens on the order being played");
+        draws(&mut app);
+        press(&mut app, KeyCode::Char('o'));
+        draws(&mut app);
+    }
+
+    #[test]
+    fn a_game_of_a_collection_can_become_a_version_of_another() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('c'));
+        app.message(Msg::Collections(Ok(vec![saga(true).collection])));
+        press(&mut app, KeyCode::Enter);
+        app.message(Msg::Collection(8, Ok(saga(true))));
+        press(&mut app, KeyCode::Char('V'));
+        let editor = app.editor.as_ref().unwrap();
+        assert_eq!((editor.place, editor.search.text().as_str()), (Some(2), "Hades"), "searched for already");
+        app.message(Msg::EditorFound("Hades".into(), Ok((vec![row(1, "Celeste", Status::Playing, &[])], true))));
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        let changes = app.editor.as_ref().unwrap().changes();
+        assert_eq!(changes, Changes { remove: vec![1], versions: vec![VersionChange { game: 2, alternatives: vec![1] }], ..Default::default() });
+        press(&mut app, KeyCode::Esc);
+        assert!(matches!(app.confirm, Some(Confirm::Discard)));
     }
 
     #[test]
@@ -1356,8 +1400,8 @@ mod tests {
 
         // In the editor: take the version out, then add what IGDB suggests.
         press(&mut app, KeyCode::Char('E'));
-        [KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Down, KeyCode::Char('v')].into_iter().for_each(|k| press(&mut app, k));
-        app.message(Msg::EditorFound(String::new(), Ok((vec![row(10, "Celeste 2026", Status::Played, &[])], true))));
+        [KeyCode::Tab, KeyCode::Tab, KeyCode::Down, KeyCode::Char('v')].into_iter().for_each(|k| press(&mut app, k));
+        app.message(Msg::EditorFound("Celeste".into(), Ok((vec![row(10, "Celeste 2026", Status::Played, &[])], true))));
         draws(&mut app);
         press(&mut app, KeyCode::BackTab);
         press(&mut app, KeyCode::Char('x'));

@@ -173,7 +173,7 @@ export class GameStore {
         .get(game.id, userId, game.id, userId, game.id, userId, game.id, userId, game.id, userId);
       if (others) return false;
       this.#dropCover(game);
-      for (const sql of ["DELETE FROM folder_games WHERE game_id = ?", "DELETE FROM order_games WHERE game_id = ?", "DELETE FROM collection_games WHERE game_id = ?", "DELETE FROM collection_versions WHERE ? IN (game_id, version_id)", "DELETE FROM library WHERE game_id = ?", "DELETE FROM tags WHERE game_id = ?", "DELETE FROM games WHERE id = ?"]) {
+      for (const sql of ["DELETE FROM folder_games WHERE game_id = ?", "DELETE FROM order_games WHERE game_id = ?", "DELETE FROM collection_skips WHERE game_id = ?", "DELETE FROM collection_games WHERE game_id = ?", "DELETE FROM collection_versions WHERE ? IN (game_id, version_id)", "DELETE FROM library WHERE game_id = ?", "DELETE FROM tags WHERE game_id = ?", "DELETE FROM games WHERE id = ?"]) {
         this.#db.prepare(sql).run(game.id);
       }
       return true;

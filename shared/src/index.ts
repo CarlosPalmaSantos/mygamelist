@@ -143,6 +143,10 @@ export interface Collection extends Folder {
   /** Secondary games, and how many of them the viewer has finished. `games` and `done` count the main ones. */
   extras: number;
   extrasDone: number;
+  /** True while the viewer is playing through it. */
+  playing: boolean;
+  /** The game to play next, when playing. */
+  next: { id: number; name: string } | null;
   /** Proposals waiting for the viewer's decision; 0 unless they can edit. */
   pending: number;
 }
@@ -153,8 +157,6 @@ export interface CollectionChanges {
   description?: string;
   add?: number[];
   remove?: number[];
-  /** Wanted order; games left out keep their place after these. */
-  order?: number[];
   /** Games that become secondary, and secondary ones that become main. New games are main unless listed. */
   secondary?: number[];
   main?: number[];
@@ -188,6 +190,16 @@ export interface CollectionItem extends GameWithStatus {
   shown: number;
   /** True when they picked it. */
   chosen: boolean;
+  /** True when the viewer leaves it out of their way through the collection. */
+  skipped: boolean;
+}
+
+/** How the viewer is playing through a collection. */
+export interface CollectionRun {
+  /** null follows the release dates. */
+  order: number | null;
+  /** Whether secondary games are among the next ones. */
+  secondary: boolean;
 }
 
 export interface Proposal {
@@ -202,10 +214,13 @@ export interface Proposal {
   createdAt: number;
 }
 
-/** `items` holds every game in the collection's own order. */
+/** `items` holds every game by release date. */
 export interface CollectionDetail extends Collection {
   items: CollectionItem[];
   orders: CollectionOrder[];
+  run: CollectionRun | null;
+  /** While playing: the ids of the items to play, the current one first. At most two. */
+  upcoming: number[];
   /** Pending ones for those who can edit, plus the viewer's own whatever happened to them. Newest first. */
   proposals: Proposal[];
 }

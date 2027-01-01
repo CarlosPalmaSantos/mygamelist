@@ -123,6 +123,9 @@ pub struct Collection {
     /// Secondary games, and those of them finished; `games` and `done` count the main ones.
     pub extras: usize,
     pub extras_done: usize,
+    /// True while the viewer is playing through it.
+    pub playing: bool,
+    pub next: Option<Next>,
     /// Proposals waiting for the viewer's decision.
     pub pending: usize,
 }
@@ -139,8 +142,6 @@ pub struct Changes {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remove: Vec<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub order: Vec<i64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub secondary: Vec<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub main: Vec<i64>,
@@ -148,6 +149,20 @@ pub struct Changes {
     pub orders: Vec<OrderChange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions: Vec<VersionChange>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Next {
+    pub name: String,
+}
+
+/// How the user is playing through a collection.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct Run {
+    /// `None` follows the release dates.
+    pub order: Option<i64>,
+    /// Whether secondary games are among the next ones.
+    pub secondary: bool,
 }
 
 /// The other versions of a game of the collection, replacing those it had.
@@ -208,6 +223,10 @@ pub struct CollectionDetail {
     pub orders: Vec<Order>,
     /// By the id of the game in `rows`, for those that have other versions.
     pub versions: HashMap<i64, Versions>,
+    pub run: Option<Run>,
+    /// While playing: the games to play, the current one first, by their id in `rows`.
+    pub upcoming: Vec<i64>,
+    pub skipped: HashSet<i64>,
     pub proposals: Vec<Proposal>,
 }
 
@@ -458,6 +477,8 @@ impl Api {
             items: Vec<Item>,
             orders: Vec<Order>,
             proposals: Vec<Proposal>,
+            run: Option<Run>,
+            upcoming: Vec<i64>,
         }
         #[derive(Deserialize)]
         struct Item {
@@ -467,9 +488,11 @@ impl Api {
             versions: Vec<Hit>,
             shown: i64,
             chosen: bool,
+            skipped: bool,
         }
         let detail: Detail = self.request("GET", &format!("/collections/{id}"), None)?;
         let secondary = detail.items.iter().filter(|i| i.secondary).map(|i| i.hit.game.id).collect();
+        let skipped = detail.items.iter().filter(|i| i.skipped).map(|i| i.hit.game.id).collect();
         let mut versions = HashMap::new();
         let mut rows = vec![];
         for item in detail.items {
@@ -479,7 +502,7 @@ impl Api {
             }
             rows.push(Row::from(item.hit));
         }
-        Ok(CollectionDetail { collection: detail.collection, rows, secondary, orders: detail.orders, versions, proposals: detail.proposals })
+        Ok(CollectionDetail { collection: detail.collection, rows, secondary, orders: detail.orders, versions, run: detail.run, upcoming: detail.upcoming, skipped, proposals: detail.proposals })
     }
 
     pub fn versions(&self, game: i64) -> Result<Vec<Game>> {
@@ -489,6 +512,19 @@ impl Api {
     /// `None` goes back to choosing by the user's list.
     pub fn pick_version(&self, collection: i64, place: i64, version: Option<i64>) -> Result<()> {
         self.request("PUT", &format!("/collections/{collection}/versions/{place}"), Some(json!({ "version": version })))
+    }
+
+    pub fn play(&self, id: i64, order: Option<i64>, secondary: bool) -> Result<()> {
+        self.request("PUT", &format!("/collections/{id}/run"), Some(json!({ "order": order, "secondary": secondary })))
+    }
+
+    pub fn stop_playing(&self, id: i64) -> Result<()> {
+        self.request("DELETE", &format!("/collections/{id}/run"), None)
+    }
+
+    pub fn skip(&self, id: i64, game: i64, on: bool) -> Result<()> {
+        let method = if on { "PUT" } else { "DELETE" };
+        self.request(method, &format!("/collections/{id}/skips/{game}"), None)
     }
 
     pub fn create_collection(&self, changes: &Changes) -> Result<()> {
