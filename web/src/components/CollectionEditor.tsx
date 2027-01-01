@@ -108,17 +108,20 @@ const moved = <T,>(list: T[], from: number, to: number) => {
 function Row({ game, at, count, onMove, under, before, after }: { game: Game; at: number; count: number; onMove(to: number): void; under?: ReactNode; before?: ReactNode; after: ReactNode }) {
   const t = useMessages();
   return (
-    <Box component="li" sx={{ display: "flex", alignItems: "center", gap: { xs: 0.5, sm: 1 } }}>
+    // On a phone the buttons go under the title, which would not fit beside them.
+    <Box component="li" sx={{ display: "flex", flexWrap: { xs: "wrap", sm: "nowrap" }, alignItems: "center", gap: { xs: 0.5, sm: 1 } }}>
       <Typography color="text.secondary" sx={{ width: 24, textAlign: "right", flexShrink: 0 }}>{at + 1}</Typography>
       <Box sx={{ width: 32, flexShrink: 0 }}><Cover game={game} radius={1} /></Box>
-      <Box sx={{ flex: 1, minWidth: 0 }}>
-        <Typography noWrap>{game.name}</Typography>
+      <Box sx={{ flex: { xs: "1 1 calc(100% - 72px)", sm: 1 }, minWidth: 0 }}>
+        <Typography sx={{ overflowWrap: "anywhere" }}>{game.name}</Typography>
         {under}
       </Box>
-      {before}
-      <IconButton size="small" aria-label={t.moveUp(game.name)} disabled={at === 0} onClick={() => onMove(at - 1)}><ArrowUpwardIcon fontSize="small" /></IconButton>
-      <IconButton size="small" aria-label={t.moveDown(game.name)} disabled={at === count - 1} onClick={() => onMove(at + 1)}><ArrowDownwardIcon fontSize="small" /></IconButton>
-      {after}
+      <Box sx={{ display: "flex", ml: "auto", gap: { sm: 1 } }}>
+        {before}
+        <IconButton size="small" aria-label={t.moveUp(game.name)} disabled={at === 0} onClick={() => onMove(at - 1)}><ArrowUpwardIcon fontSize="small" /></IconButton>
+        <IconButton size="small" aria-label={t.moveDown(game.name)} disabled={at === count - 1} onClick={() => onMove(at + 1)}><ArrowDownwardIcon fontSize="small" /></IconButton>
+        {after}
+      </Box>
     </Box>
   );
 }

@@ -6,8 +6,10 @@ import Dialog from "@mui/material/Dialog";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
+import IconButton from "@mui/material/IconButton";
 import Stack from "@mui/material/Stack";
 import Typography from "@mui/material/Typography";
+import useMediaQuery from "@mui/material/useMediaQuery";
 import type { Game } from "@mygamelist/shared";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -31,6 +33,8 @@ const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCas
 /** Puts games in, or takes them out of, a folder or collection without leaving it. */
 export function AddGamesDialog({ from, inside, busy, onToggle, onClose }: Props) {
   const t = useMessages();
+  // A phone has no width to spare: the dialog takes the screen and the button is only its icon.
+  const phone = useMediaQuery((theme) => theme.breakpoints.down("sm"));
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
 
@@ -51,9 +55,9 @@ export function AddGamesDialog({ from, inside, busy, onToggle, onClose }: Props)
     from === "all" ? search.data : list.data?.map((e) => e.game).filter((g) => fold(g.name).includes(fold(text.trim()))).sort((a, b) => a.name.localeCompare(b.name));
 
   return (
-    <Dialog open onClose={onClose} fullWidth maxWidth="sm">
+    <Dialog open onClose={onClose} fullWidth maxWidth="sm" fullScreen={phone} slotProps={{ paper: { sx: phone ? { borderRadius: 0, pt: "var(--safe-top)", pb: "var(--safe-bottom)" } : {} } }}>
       <DialogTitle>{t.addGames}</DialogTitle>
-      <DialogContent sx={{ height: "60dvh" }}>
+      <DialogContent sx={{ height: { sm: "60dvh" } }}>
         <Box sx={{ pt: 0.5 }}>
           <SearchField autoFocus label={from === "list" ? t.filter : t.findGame} value={text} onChange={setText} />
         </Box>
@@ -68,19 +72,32 @@ export function AddGamesDialog({ from, inside, busy, onToggle, onClose }: Props)
                     <Box key={game.id} sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
                       <Box sx={{ width: 40, flexShrink: 0 }}><Cover game={game} radius={1} /></Box>
                       <Box sx={{ flex: 1, minWidth: 0 }}>
-                        <Typography noWrap sx={{ fontWeight: 600 }}>{game.name}</Typography>
+                        <Typography sx={{ fontWeight: 600, overflowWrap: "anywhere" }}>{game.name}</Typography>
                         <Typography variant="body2" color="text.secondary">{game.releaseDate?.slice(0, 4)}</Typography>
                       </Box>
-                      <Button
-                        variant={added ? "contained" : "outlined"}
-                        startIcon={added ? <CheckIcon /> : <AddIcon />}
-                        aria-pressed={added}
-                        aria-label={`${added ? t.added : t.add}: ${game.name}`}
-                        disabled={busy}
-                        onClick={() => onToggle(game, !added)}
-                      >
-                        {added ? t.added : t.add}
-                      </Button>
+                      {phone ? (
+                        <IconButton
+                          color="primary"
+                          aria-pressed={added}
+                          aria-label={`${added ? t.added : t.add}: ${game.name}`}
+                          disabled={busy}
+                          onClick={() => onToggle(game, !added)}
+                          sx={{ border: 1, ...(added && { bgcolor: "primary.main", color: "primary.contrastText", "&:hover": { bgcolor: "primary.main" } }) }}
+                        >
+                          {added ? <CheckIcon /> : <AddIcon />}
+                        </IconButton>
+                      ) : (
+                        <Button
+                          variant={added ? "contained" : "outlined"}
+                          startIcon={added ? <CheckIcon /> : <AddIcon />}
+                          aria-pressed={added}
+                          aria-label={`${added ? t.added : t.add}: ${game.name}`}
+                          disabled={busy}
+                          onClick={() => onToggle(game, !added)}
+                        >
+                          {added ? t.added : t.add}
+                        </Button>
+                      )}
                     </Box>
                   );
                 })}
